@@ -5,6 +5,11 @@ Framework-agnostic diagnostic CLI and HUD for Voice AI infrastructure (Pipecat, 
 ## Quick Start
 
 ```bash
+# Quick platform shortcuts (check call traces or network RTT in one command)
+uvx voicedoctor dograh
+uvx voicedoctor livekit
+uvx voicedoctor langfuse
+
 # Scan any Voice AI repository for latency, streaming, audio, and cost-leaking settings bugs
 uvx voicedoctor scan /path/to/your-voice-agent
 

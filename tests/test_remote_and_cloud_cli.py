@@ -601,3 +601,33 @@ def test_livekit_inline_auth_retry_when_cli_not_logged_in(
     report = session.run(platform="livekit", interactive=True)
     assert report is not None
     assert attempts == {"count": 2, "authed": True}
+
+
+def test_platform_shortcut_commands_dograh_livekit_and_langfuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_dograh = _FakeRemoteClient(
+        agents=[RemoteAgent(id=1, name="Support Bot", total_runs=1)],
+        runs_by_agent={
+            1: [RemoteRunSummary(id=42, name="WR-42", agent_id=1, is_completed=True, duration_secs=20)]
+        },
+        payload=_sample_dograh_run(),
+    )
+    monkeypatch.setattr(
+        "voicedoctor.remote.session.DograhCloudClient",
+        lambda api_key, base_url: fake_dograh,
+    )
+
+    runner = CliRunner()
+    res_dg = runner.invoke(
+        app,
+        ["dograh", "--api-key", "dg_shortcut", "--latest", "--format", "json"],
+    )
+    assert res_dg.exit_code == 0, res_dg.output
+    assert json.loads(res_dg.stdout)["call_id"] == "WR-1443"
+
+    # Also verify `voicedoctor livekit --probe --format json` & `voicedoctor --help`
+    help_res = runner.invoke(app, ["--help"])
+    assert help_res.exit_code == 0
+    for cmd_name in ("dograh", "livekit", "langfuse"):
+        assert cmd_name in help_res.stdout

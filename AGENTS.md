@@ -48,7 +48,7 @@ schema.py (ScanReport, Finding)  -->  hud/terminal.py (Rich HUD / JSON / Markdow
 | Path | Purpose |
 | :--- | :--- |
 | `pyproject.toml` | Package config, dependencies (`pydantic`, `rich`, `typer`), CLI entrypoint `voicedoctor = "voicedoctor.cli:main"`. |
-| `src/voicedoctor/cli.py` | Typer CLI commands (`voicedoctor` guided wizard, `scan`, `probe`, `analyze`, `run`, `cloud`, `logout`, `version`). |
+| `src/voicedoctor/cli.py` | Typer CLI commands (`voicedoctor`, `scan`, `probe`, `analyze`, `run`, `cloud`, `dograh`, `livekit`, `langfuse`, `logout`, `version`). |
 | `src/voicedoctor/probe/*.py` | Phase 2 stdlib asyncio prober (`EndpointResolver`, `AsyncNetworkProber`, `ProbeRuleRegistry`, `NetworkProbeRunner`). |
 | `src/voicedoctor/remote/base.py` | `BaseRemoteClient` ABC, `RemoteAgent`, `RemoteRunSummary`, `RemoteClientError`. |
 | `src/voicedoctor/remote/dograh.py` | `DograhCloudClient` (stdlib `urllib.request`, supports `https://app.dograh.com` or self-hosted, uses `/workflow/fetch` + `/workflow/summary` fallback). |
