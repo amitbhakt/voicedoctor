@@ -213,7 +213,7 @@ class InteractiveCloudSession:
                 if platform == "langfuse":
                     client: BaseRemoteClient = self._langfuse_factory(key1, key2 or "", chosen_url)
                 elif platform == "livekit":
-                    client = self._livekit_factory(key1, key2, chosen_url, use_lk_cli)
+                    client = self._livekit_factory(key2, key1, chosen_url, use_lk_cli)
                 else:
                     client = self._dograh_factory(key1, chosen_url)
 
@@ -259,8 +259,8 @@ class InteractiveCloudSession:
         """Return (key1, key2, base_url, use_lk_cli, should_offer_save) or None if user backed out."""
         if platform == "livekit":
             return self._resolve_livekit_creds(
-                project_id=api_key,
-                session_token=secret_key,
+                session_token=api_key,
+                project_id=secret_key,
                 url=url,
                 non_interactive=non_interactive,
             )
@@ -341,19 +341,19 @@ class InteractiveCloudSession:
     def _resolve_livekit_creds(
         self,
         *,
-        project_id: str | None,
         session_token: str | None,
+        project_id: str | None,
         url: str | None,
         non_interactive: bool,
     ) -> tuple[str, str | None, str, bool, bool] | None:
-        env_pid = os.environ.get("LIVEKIT_PROJECT_ID")
         env_tok = os.environ.get("LIVEKIT_SESSION_TOKEN")
+        env_pid = os.environ.get("LIVEKIT_PROJECT_ID")
         chosen_url = (url or DEFAULT_LIVEKIT_CLOUD_URL).strip()
 
-        if (project_id and session_token) or (env_pid and env_tok):
+        if session_token or env_tok:
             return (
-                (project_id or env_pid or "").strip(),
                 (session_token or env_tok or "").strip(),
+                (project_id or env_pid or "").strip() or None,
                 chosen_url,
                 False,
                 False,
@@ -364,15 +364,15 @@ class InteractiveCloudSession:
             if lk_installed:
                 return "livekit-cli", None, chosen_url, True, False
             raise RemoteClientError(
-                "LiveKit CLI (`lk`) not found and no LIVEKIT_PROJECT_ID / LIVEKIT_SESSION_TOKEN provided."
+                "LiveKit CLI (`lk`) not found and no LIVEKIT_SESSION_TOKEN provided."
             )
 
         if lk_installed:
             self._console.print(
                 Panel(
-                    "[bold]How would you like to connect to LiveKit Cloud?[/bold]\n"
-                    "  [cyan]1.[/cyan] LiveKit CLI (`lk analytics`)  [dim](uses your existing `lk cloud auth` login)[/dim]\n"
-                    "  [cyan]2.[/cyan] Enter Project ID + Session Token manually\n"
+                    "[bold]Connect to LiveKit Cloud[/bold]\n"
+                    "  [cyan]1.[/cyan] LiveKit CLI (`lk analytics`)  [dim](zero key needed — uses `lk cloud auth`)[/dim]\n"
+                    "  [cyan]2.[/cyan] Paste a LiveKit Session Token\n"
                     "  [cyan]q.[/cyan] Go back",
                     border_style="cyan",
                     expand=False,
@@ -387,19 +387,18 @@ class InteractiveCloudSession:
         saved = self._store.load("livekit")
         if saved is not None:
             self._console.print(
-                f"[dim]Saved LiveKit Project: {saved.api_key}[/dim]"
+                f"[dim]Saved LiveKit account (token {saved.masked_key})[/dim]"
             )
-            if typer.confirm("Use this saved LiveKit Project?", default=True):
+            if typer.confirm("Continue with this saved LiveKit account?", default=True):
                 return saved.api_key, saved.secondary_key, saved.base_url, False, False
 
         self._console.print(
-            "[dim]Tip: Installing `lk` CLI (`brew install livekit-cli && lk cloud auth`) lets you skip tokens.[/dim]"
+            "[dim]Tip: `brew install livekit-cli && lk cloud auth` lets you connect with zero tokens.[/dim]"
         )
-        pid = typer.prompt("Enter LiveKit Project ID (or q to go back)").strip()
-        if pid.lower() in ("q", "quit"):
+        tok = typer.prompt("Paste LiveKit Cloud Session Token (or q to go back)").strip()
+        if tok.lower() in ("q", "quit"):
             return None
-        tok = typer.prompt("Paste LiveKit Cloud Session Token").strip()
-        return pid, tok, chosen_url, False, True
+        return tok, None, chosen_url, False, True
 
     def _browse_and_analyze_loop(
         self,

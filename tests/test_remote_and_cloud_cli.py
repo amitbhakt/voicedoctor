@@ -342,16 +342,21 @@ def test_livekit_cloud_client_cli_and_rest_modes(monkeypatch: pytest.MonkeyPatch
     assert report.turns[0].tts_ttfb_ms == 220.0
     assert "TRACE_HIGH_TURN_LATENCY" in {f.rule_id for f in report.findings}
 
-    # REST API mode
+    # REST API mode with ONLY session_token (auto-discovers project via /v0/projects!)
     seen_headers: list[dict[str, str]] = []
 
     def fake_get(url: str, headers: dict[str, str], timeout: float) -> Any:
         seen_headers.append(headers)
-        if "page.pageSize=1" in url or "page.pageSize=10" in url:
+        if url.endswith("/v0/projects"):
+            return {"items": [{"id": "p_abc", "name": "acme-prod"}]}
+        if "page.pageSize=" in url:
             return {"sessions": [{"sessionId": "RM_999", "roomName": "api-room"}]}
         return {"sessionId": "RM_999", "spans": lk_spans}
 
-    lk_rest = LiveKitCloudClient(project_id="p_abc", session_token="tok_xyz", http_get=fake_get)
+    lk_rest = LiveKitCloudClient(session_token="tok_xyz", http_get=fake_get)
+    discovered = lk_rest.list_agents()
+    assert discovered[0].id == "p_abc"
+    assert discovered[0].name == "acme-prod"
     assert lk_rest.list_runs("p_abc")[0].id == "RM_999"
     assert seen_headers[0]["Authorization"] == "Bearer tok_xyz"
 

@@ -44,10 +44,10 @@ class LiveKitCloudClient(BaseRemoteClient):
         if self._use_cli:
             if not cli_runner and not shutil.which("lk"):
                 raise RemoteClientError(
-                    "LiveKit CLI (`lk`) was not found on PATH. Install it or use API Token mode."
+                    "LiveKit CLI (`lk`) was not found on PATH. Install it or use Session Token mode."
                 )
-        elif not self._project_id or not self._session_token:
-            raise RemoteClientError("LiveKit Cloud requires both Project ID and Session Token (or `lk` CLI).")
+        elif not self._session_token:
+            raise RemoteClientError("LiveKit Cloud requires a Session Token (or `lk` CLI).")
 
     @staticmethod
     def is_lk_cli_available() -> bool:
@@ -104,13 +104,31 @@ class LiveKitCloudClient(BaseRemoteClient):
             self._cli_runner(["lk", "analytics", "session", "list", "--limit", "1", "--json"])
             return [RemoteAgent(id="livekit-cli", name="LiveKit Cloud Sessions (via lk CLI)")]
 
-        # Validate REST token against /v0/projects/{projectId}/sessions
-        self._http_get(
-            f"{self._base_url}/v0/projects/{self._project_id}/sessions?page.pageSize=1",
+        if self._project_id:
+            self._http_get(
+                f"{self._base_url}/v0/projects/{self._project_id}/sessions?page.pageSize=1",
+                self._headers(),
+                self._timeout,
+            )
+            return [RemoteAgent(id=self._project_id, name=f"LiveKit Project ({self._project_id})")]
+
+        # Auto-discover projects using only the Session Token
+        data = self._http_get(
+            f"{self._base_url}/v0/projects",
             self._headers(),
             self._timeout,
         )
-        return [RemoteAgent(id=self._project_id, name=f"LiveKit Project ({self._project_id})")]
+        items = data.get("items") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise RemoteClientError("Unexpected response from LiveKit /v0/projects.")
+        return [
+            RemoteAgent(
+                id=str(p["id"]),
+                name=str(p.get("name") or p["id"]),
+            )
+            for p in items
+            if isinstance(p, dict) and p.get("id")
+        ]
 
     def list_runs(self, agent_id: int | str = "livekit", limit: int = 10) -> list[RemoteRunSummary]:
         if self._use_cli:
@@ -122,8 +140,9 @@ class LiveKitCloudClient(BaseRemoteClient):
             except json.JSONDecodeError as exc:
                 raise RemoteClientError("Invalid JSON output from `lk analytics session list`.") from exc
         else:
+            pid = self._project_id or str(agent_id)
             data = self._http_get(
-                f"{self._base_url}/v0/projects/{self._project_id}/sessions?page.pageSize={limit}",
+                f"{self._base_url}/v0/projects/{pid}/sessions?page.pageSize={limit}",
                 self._headers(),
                 self._timeout,
             )
@@ -174,8 +193,9 @@ class LiveKitCloudClient(BaseRemoteClient):
                 return data
             raise RemoteClientError("Unexpected JSON format from `lk analytics session traces`.")
 
+        pid = self._project_id or str(agent_id)
         data = self._http_get(
-            f"{self._base_url}/v0/projects/{self._project_id}/sessions/{run_id}",
+            f"{self._base_url}/v0/projects/{pid}/sessions/{run_id}",
             self._headers(),
             self._timeout,
         )

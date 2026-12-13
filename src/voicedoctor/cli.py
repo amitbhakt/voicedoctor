@@ -234,13 +234,13 @@ def cloud(
         None,
         "--api-key",
         "-k",
-        help="Dograh API key, LiveKit Project ID, or Langfuse Public Key.",
+        help="Dograh API key, LiveKit Session Token, or Langfuse Public Key.",
     ),
     secret_key: Optional[str] = typer.Option(
         None,
         "--secret-key",
         "-s",
-        help="LiveKit Session Token or Langfuse Secret Key.",
+        help="Langfuse Secret Key (or optional LiveKit Project ID).",
     ),
     url: Optional[str] = typer.Option(
         None,
