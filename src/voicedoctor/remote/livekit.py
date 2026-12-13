@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import subprocess
@@ -17,6 +18,21 @@ from voicedoctor.remote.base import (
 )
 
 DEFAULT_LIVEKIT_CLOUD_URL = "https://beta-api.livekit.cloud"
+
+
+def _inspect_livekit_jwt(token: str) -> dict[str, Any] | None:
+    """Decode JWT payload without signature verification to detect Room Join tokens early."""
+    parts = token.strip().split(".")
+    if len(parts) != 3:
+        return None
+    payload_b64 = parts[1]
+    padding = "=" * (-len(payload_b64) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(payload_b64 + padding).decode("utf-8")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
 
 
 class LiveKitCloudClient(BaseRemoteClient):
@@ -48,6 +64,18 @@ class LiveKitCloudClient(BaseRemoteClient):
                 )
         elif not self._session_token:
             raise RemoteClientError("LiveKit Cloud requires a Session Token (or `lk` CLI).")
+        else:
+            claims = _inspect_livekit_jwt(self._session_token)
+            if claims and isinstance(claims.get("video"), dict) and claims["video"].get("roomJoin"):
+                room = claims["video"].get("room") or "a room"
+                raise RemoteClientError(
+                    f"You pasted a LiveKit Room Join token (for '{room}'), which only allows "
+                    "joining a room—LiveKit Cloud blocks it from reading call logs.\n"
+                    "To connect LiveKit Cloud:\n"
+                    "  • Recommended (works on all plans): run `brew install livekit-cli && lk cloud auth` "
+                    "(then choose option 1 in voicedoctor — zero tokens needed)\n"
+                    "  • Or if your LiveKit agent logs to Langfuse, choose Langfuse Cloud instead."
+                )
 
     @staticmethod
     def is_lk_cli_available() -> bool:

@@ -393,9 +393,17 @@ class InteractiveCloudSession:
                 return saved.api_key, saved.secondary_key, saved.base_url, False, False
 
         self._console.print(
-            "[dim]Tip: `brew install livekit-cli && lk cloud auth` lets you connect with zero tokens.[/dim]"
+            Panel(
+                "[bold]How LiveKit Cloud auth works[/bold]\n"
+                "LiveKit API Keys/Room Tokens only join rooms—they cannot read call history.\n"
+                "  • [bold green]Easiest (works on Free & all plans):[/bold green] "
+                "`brew install livekit-cli && lk cloud auth`\n"
+                "  • [bold]Alternative:[/bold] Use [cyan]Langfuse Cloud[/cyan] if your LiveKit agent exports traces there.",
+                border_style="yellow",
+                expand=False,
+            )
         )
-        tok = typer.prompt("Paste LiveKit Cloud Session Token (or q to go back)").strip()
+        tok = typer.prompt("Paste a LiveKit Cloud Session Token (or q to go back)").strip()
         if tok.lower() in ("q", "quit"):
             return None
         return tok, None, chosen_url, False, True

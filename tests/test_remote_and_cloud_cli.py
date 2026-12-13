@@ -360,6 +360,15 @@ def test_livekit_cloud_client_cli_and_rest_modes(monkeypatch: pytest.MonkeyPatch
     assert lk_rest.list_runs("p_abc")[0].id == "RM_999"
     assert seen_headers[0]["Authorization"] == "Bearer tok_xyz"
 
+    # Room Join JWT must be rejected early with helpful explanation
+    header_b64 = base64.urlsafe_b64encode(b'{"alg":"HS256"}').decode().rstrip("=")
+    payload_b64 = base64.urlsafe_b64encode(
+        b'{"iss":"APIx","video":{"roomJoin":true,"room":"amt"}}'
+    ).decode().rstrip("=")
+    room_jwt = f"{header_b64}.{payload_b64}.sig"
+    with pytest.raises(RemoteClientError, match="Room Join token"):
+        LiveKitCloudClient(session_token=room_jwt)
+
 
 def test_self_hosted_flag_prompts_for_url(
     tmp_path: Path,
