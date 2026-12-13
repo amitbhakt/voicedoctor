@@ -26,3 +26,7 @@ uvx voicedoctor run my_livekit_agent.py console
 # Analyze any saved call trace (.vdoc.json, Dograh, Langfuse, or OpenTelemetry JSON)
 uvx voicedoctor analyze .voicedoctor/runs/livekit-*.vdoc.json
 ```
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE) — attribution in [NOTICE](NOTICE) required when redistributing.
