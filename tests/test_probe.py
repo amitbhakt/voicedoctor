@@ -225,7 +225,7 @@ def test_probe_rule_registry_all_rules_and_probed_evidence_grade() -> None:
 
 def test_probe_hud_and_cli_end_to_end_json_md_and_strict(tmp_path: Path) -> None:
     report = ProbeReport(
-        tool_version="0.1.0",
+        tool_version="1.0.0",
         target_path=str(tmp_path),
         samples_per_endpoint=3,
         cascade_warm_rtt_ms=35.0,
@@ -627,7 +627,7 @@ def test_geo_resolver_cross_continent_rule_and_simple_vs_detailed_huds() -> None
 
     # Trace HUD simple vs detailed
     trace_rep = AnalyzeReport(
-        tool_version="0.1.0",
+        tool_version="1.0.0",
         target_path="call.json",
         source_format="dograh_run",
         call_id="WR-9",

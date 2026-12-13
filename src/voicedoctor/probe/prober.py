@@ -301,13 +301,13 @@ class AsyncNetworkProber(BaseEndpointProber):
                 f"Connection: Upgrade\r\n"
                 f"Sec-WebSocket-Key: {ws_key}\r\n"
                 f"Sec-WebSocket-Version: 13\r\n"
-                f"User-Agent: voicedoctor-probe/0.1.0\r\n\r\n"
+                f"User-Agent: voicedoctor-probe/1.0.0\r\n\r\n"
             ).encode("ascii")
         return (
             f"HEAD {target.path} HTTP/1.1\r\n"
             f"Host: {host_header}\r\n"
             f"Connection: close\r\n"
-            f"User-Agent: voicedoctor-probe/0.1.0\r\n\r\n"
+            f"User-Agent: voicedoctor-probe/1.0.0\r\n\r\n"
         ).encode("ascii")
 
     @staticmethod

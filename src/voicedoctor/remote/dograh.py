@@ -49,7 +49,7 @@ class DograhCloudClient(BaseRemoteClient):
         return {
             "X-API-Key": self._api_key,
             "Accept": "application/json",
-            "User-Agent": "voicedoctor/0.1.0",
+            "User-Agent": "voicedoctor/1.0.0",
         }
 
     @staticmethod

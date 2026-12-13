@@ -203,7 +203,7 @@ class LiveKitCloudClient(BaseRemoteClient):
         return {
             "Authorization": f"Bearer {self._session_token}",
             "Accept": "application/json",
-            "User-Agent": "voicedoctor/0.1.0",
+            "User-Agent": "voicedoctor/1.0.0",
         }
 
     def list_agents(self) -> list[RemoteAgent]:
