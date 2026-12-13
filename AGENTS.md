@@ -14,6 +14,7 @@
 
 Currently implemented:
 - **Phase 1 — Static Settings & Configuration Scanner (`voicedoctor scan`)**
+- **Phase 2 — Live Network RTT & Handshake Prober (`voicedoctor probe`, stdlib asyncio DNS/TCP/TLS/WS)**
 - **Phase 4 — Deterministic Post-Call Trace Analyzer (`voicedoctor analyze` & 1-command `voicedoctor cloud` + interactive welcome wizard, zero LLM usage)**
 - **Phase 5 — Zero-Dependency LiveKit Agents Runtime Doctor (`LiveKitDoctor.attach(session)` & zero-code `voicedoctor run <script.py>`)**
 
@@ -37,9 +38,7 @@ schema.py (ScanReport, Finding)  -->  hud/terminal.py (Rich HUD / JSON / Markdow
 ```
 
 ### Planned Subsequent Phases (Not Yet Implemented)
-- **Phase 2 (`probe`):** Async DNS/TCP/TLS/WebSocket handshake + steady-state RTT prober from the worker/host to configured STT/LLM/TTS endpoints.
-- **Phase 3 (`run` + Live HUD + Observers):** Non-blocking runtime observers (`Pipecat` & `LiveKit`) + zero-code wrapper measuring Turn 1 cold start vs. steady state, LLM-to-TTS sentence chunking tax, asyncio loop lag, echo/barge-in anomalies, and unplayed TTS / prompt-cache cost leaks.
-- **Phase 4 (`analyze`):** OpenTelemetry OTLP JSON trace ingestor and CI regression gates.
+- **Phase 3 (`run` + Pipecat Observers):** Extend `voicedoctor/runtime/` with Pipecat frame observers measuring Turn 1 cold start vs. steady state, LLM-to-TTS sentence chunking tax, asyncio loop lag, and unplayed TTS / prompt-cache cost leaks.
 - **Phase 5 (`dial`):** Black-box WebRTC/WebSocket/SIP test caller measuring external mouth-to-ear latency and barge-in reaction time.
 
 ---
@@ -49,7 +48,8 @@ schema.py (ScanReport, Finding)  -->  hud/terminal.py (Rich HUD / JSON / Markdow
 | Path | Purpose |
 | :--- | :--- |
 | `pyproject.toml` | Package config, dependencies (`pydantic`, `rich`, `typer`), CLI entrypoint `voicedoctor = "voicedoctor.cli:main"`. |
-| `src/voicedoctor/cli.py` | Typer CLI commands (`voicedoctor` guided wizard, `scan`, `analyze`, `run`, `cloud`, `logout`, `version`). |
+| `src/voicedoctor/cli.py` | Typer CLI commands (`voicedoctor` guided wizard, `scan`, `probe`, `analyze`, `run`, `cloud`, `logout`, `version`). |
+| `src/voicedoctor/probe/*.py` | Phase 2 stdlib asyncio prober (`EndpointResolver`, `AsyncNetworkProber`, `ProbeRuleRegistry`, `NetworkProbeRunner`). |
 | `src/voicedoctor/remote/base.py` | `BaseRemoteClient` ABC, `RemoteAgent`, `RemoteRunSummary`, `RemoteClientError`. |
 | `src/voicedoctor/remote/dograh.py` | `DograhCloudClient` (stdlib `urllib.request`, supports `https://app.dograh.com` or self-hosted, uses `/workflow/fetch` + `/workflow/summary` fallback). |
 | `src/voicedoctor/remote/livekit.py` | `LiveKitCloudClient` (auto-detects `lk` CLI or uses `beta-api.livekit.cloud` Bearer REST API). |
@@ -59,6 +59,7 @@ schema.py (ScanReport, Finding)  -->  hud/terminal.py (Rich HUD / JSON / Markdow
 | `src/voicedoctor/schema.py` | Public output schemas (`ScanReport`, `AnalyzeReport`, `TurnSummary`, `Finding`, `Severity`, `Category`, `EvidenceGrade`, `Framework`, `SourceLocation`). |
 | `src/voicedoctor/hud/base.py` | Abstract `BaseReporter` contract and relative path formatting helper. |
 | `src/voicedoctor/hud/terminal.py` | `TerminalHudReporter`, `MarkdownReporter`, and `JsonReporter` implementations for `ScanReport`. |
+| `src/voicedoctor/hud/probe_hud.py` | `ProbeTerminalHudReporter` and `ProbeMarkdownReporter` for `ProbeReport`. |
 | `src/voicedoctor/hud/trace_hud.py` | `TraceTerminalHudReporter` and `TraceMarkdownReporter` for `AnalyzeReport` call waterfalls. |
 | `src/voicedoctor/trace/analyzer.py` | `TraceAnalyzer` orchestrating trace ingestion, deterministic rules, and grading (no LLM calls). |
 | `src/voicedoctor/runtime/*.py` | `BaseRuntimeDoctor` ABC, zero-dependency `LiveKitDoctor`, and `RuntimePatcher` import hook / runner for `voicedoctor run`. |
@@ -76,7 +77,7 @@ schema.py (ScanReport, Finding)  -->  hud/terminal.py (Rich HUD / JSON / Markdow
 | `src/voicedoctor/scanner/rules/base.py` | `DiagnosticRule` ABC with `build_finding()` factory method. |
 | `src/voicedoctor/scanner/rules/*.py` | Single-responsibility `DiagnosticRule` subclasses per subsystem (`stt`, `tts`, `turn_vad`, `llm`, `audio_infra`, `cascade`). |
 | `src/voicedoctor/scanner/rules/registry.py` | `RuleRegistry` (with rule filtering) and `HealthGrader`. |
-| `tests/test_*.py` | Modular unit & CLI test suites (`test_ast_utils.py`, `test_env_scanner.py`, `test_adapters_pipecat.py`, `test_adapters_livekit_and_generic.py`, `test_rules_and_grader.py`, `test_cascades_and_config_scanner.py`, `test_trace_analyzer.py`, `test_remote_and_cloud_cli.py`, `test_livekit_doctor_and_run.py`, `test_reporters_and_cli.py`). |
+| `tests/test_*.py` | Modular unit & CLI test suites (`test_ast_utils.py`, `test_env_scanner.py`, `test_adapters_pipecat.py`, `test_adapters_livekit_and_generic.py`, `test_rules_and_grader.py`, `test_cascades_and_config_scanner.py`, `test_probe.py`, `test_trace_analyzer.py`, `test_remote_and_cloud_cli.py`, `test_livekit_doctor_and_run.py`, `test_reporters_and_cli.py`). |
 
 ---
 

@@ -64,7 +64,13 @@ class ProjectScanner:
         self._env_scanner = env_scanner or EnvScanner()
         self._config_scanner = config_scanner or ConfigFileScanner()
 
-    def scan(self, target: str | Path, *, include_tests: bool = False) -> ScanReport:
+    def extract_project(
+        self,
+        target: str | Path,
+        *,
+        include_tests: bool = False,
+    ) -> NormalizedProject:
+        """Extract normalized static + env configuration without running rules."""
         root = Path(target).expanduser().resolve()
         if not root.exists():
             raise FileNotFoundError(f"Target path does not exist: {root}")
@@ -80,6 +86,10 @@ class ProjectScanner:
 
         for py_path in py_files:
             self._scan_python_file(py_path, project)
+        return project
+
+    def scan(self, target: str | Path, *, include_tests: bool = False) -> ScanReport:
+        project = self.extract_project(target, include_tests=include_tests)
 
         findings = self._registry.evaluate(project)
         score = self._grader.score(findings)
@@ -92,7 +102,7 @@ class ProjectScanner:
 
         return ScanReport(
             tool_version=__version__,
-            target_path=str(root),
+            target_path=project.target_path,
             files_scanned=project.files_scanned,
             frameworks_detected=sorted(project.frameworks_detected, key=lambda f: f.value),
             providers_detected=sorted(p for p in project.providers_detected if p != "unknown"),

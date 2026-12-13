@@ -16,14 +16,17 @@ from voicedoctor.hud import (
     BaseReporter,
     JsonReporter,
     MarkdownReporter,
+    ProbeMarkdownReporter,
+    ProbeTerminalHudReporter,
     TerminalHudReporter,
     TraceMarkdownReporter,
     TraceTerminalHudReporter,
 )
+from voicedoctor.probe import NetworkProbeRunner
 from voicedoctor.remote import CredentialStore, InteractiveCloudSession, RemoteClientError
 from voicedoctor.runtime import RuntimePatcher
 from voicedoctor.scanner import ProjectScanner
-from voicedoctor.schema import AnalyzeReport, Severity
+from voicedoctor.schema import AnalyzeReport, ProbeReport, Severity
 from voicedoctor.trace import TraceAnalyzer, UnsupportedTraceFormatError
 
 app = typer.Typer(
@@ -65,6 +68,23 @@ def _render_analyze_report(
         raise typer.Exit(code=1)
 
 
+def _render_probe_report(
+    report: ProbeReport,
+    output_format: OutputFormat,
+    console: Console,
+    strict: bool,
+) -> None:
+    if output_format == OutputFormat.JSON:
+        typer.echo(report.model_dump_json(indent=2))
+    elif output_format == OutputFormat.MD:
+        typer.echo(ProbeMarkdownReporter().format(report))
+    else:
+        ProbeTerminalHudReporter(console=console).render(report)
+
+    if strict and any(f.severity == Severity.CRITICAL for f in report.findings):
+        raise typer.Exit(code=1)
+
+
 def _run_welcome_wizard(console: Console) -> None:
     while True:
         console.print(
@@ -75,12 +95,13 @@ def _run_welcome_wizard(console: Console) -> None:
                 "  [bold]2.[/bold] Cloud / Hosted platform    [dim](Dograh Cloud, LiveKit Cloud, Langfuse Cloud)[/dim]\n"
                 "  [bold]3.[/bold] Self-hosted server         [dim](Custom Dograh or Langfuse URL)[/dim]\n"
                 "  [bold]4.[/bold] Saved call trace file      [dim](.json — Dograh, LiveKit, Langfuse, or OpenTelemetry)[/dim]\n"
+                "  [bold]5.[/bold] Live network RTT probe     [dim](Measure DNS/TCP/TLS/WS latency to STT, LLM, TTS)[/dim]\n"
                 "  [bold]q.[/bold] Quit",
                 border_style="cyan",
                 expand=False,
             )
         )
-        choice = typer.prompt("Enter 1, 2, 3, 4, or q", default="1").strip().lower()
+        choice = typer.prompt("Enter 1, 2, 3, 4, 5, or q", default="1").strip().lower()
         if choice in ("q", "quit", "exit"):
             return
 
@@ -122,8 +143,21 @@ def _run_welcome_wizard(console: Console) -> None:
             if not typer.confirm("Do another check?", default=False):
                 return
 
+        elif choice == "5":
+            folder_str = typer.prompt("Project folder to auto-discover endpoints (or blank to probe defaults)", default=".").strip()
+            target = Path(folder_str) if folder_str else Path(".")
+            try:
+                with console.status("[cyan]Probing DNS, TCP, TLS & WebSocket handshakes...[/cyan]"):
+                    report = NetworkProbeRunner().probe_sync(target)
+            except FileNotFoundError as exc:
+                console.print(f"[bold red]Not found:[/bold red] {exc}")
+                continue
+            ProbeTerminalHudReporter(console=console).render(report)
+            if not typer.confirm("Do another check?", default=False):
+                return
+
         else:
-            console.print(f"[yellow]Please enter 1, 2, 3, 4, or q (got '{choice}').[/yellow]")
+            console.print(f"[yellow]Please enter 1, 2, 3, 4, 5, or q (got '{choice}').[/yellow]")
 
 
 @app.callback(invoke_without_command=True)
@@ -331,6 +365,69 @@ def run(
         raise typer.Exit(code=2) from exc
     if code != 0:
         raise typer.Exit(code=code)
+
+
+@app.command()
+def probe(
+    path: Optional[Path] = typer.Argument(
+        None,
+        help="Optional project path to auto-discover STT/LLM/TTS/transport endpoints (defaults to '.').",
+    ),
+    stt: list[str] = typer.Option([], "--stt", help="Explicit STT endpoint URL(s) to probe."),
+    llm: list[str] = typer.Option([], "--llm", help="Explicit LLM endpoint URL(s) to probe."),
+    tts: list[str] = typer.Option([], "--tts", help="Explicit TTS endpoint URL(s) to probe."),
+    url: list[str] = typer.Option([], "--url", help="Additional custom endpoint URL(s) to probe."),
+    samples: int = typer.Option(5, "--samples", "-n", min=1, max=30, help="Warm RTT samples per endpoint."),
+    timeout: float = typer.Option(5.0, "--timeout", help="Per-probe network timeout in seconds."),
+    format: OutputFormat = typer.Option(
+        OutputFormat.TERMINAL,
+        "--format",
+        "-f",
+        help="Output format: terminal, json, or md.",
+    ),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Exit with code 1 if any critical network issues are found.",
+    ),
+) -> None:
+    """Measure real DNS/TCP/TLS/WebSocket latency from this host to STT, LLM & TTS endpoints."""
+    console = Console()
+    has_explicit_urls = bool(stt or llm or tts or url)
+    scan_target = path if path is not None else (None if has_explicit_urls else Path("."))
+
+    runner = NetworkProbeRunner()
+    try:
+        resolved_path, targets = runner.resolve_targets(
+            scan_target,
+            stt_urls=stt,
+            llm_urls=llm,
+            tts_urls=tts,
+            custom_urls=url,
+        )
+    except FileNotFoundError as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+
+    if not targets:
+        console.print(
+            "[yellow]No Voice AI endpoints discovered.[/yellow] Pass a project path or explicit URLs, e.g.:\n"
+            "  [cyan]voicedoctor probe --stt wss://api.deepgram.com --llm https://api.openai.com --tts wss://api.cartesia.ai[/cyan]"
+        )
+        raise typer.Exit(code=2)
+
+    status_console = console if format == OutputFormat.TERMINAL else Console(stderr=True)
+    with status_console.status(
+        f"[cyan]Probing {len(targets)} endpoint(s) ({samples} warm RTT samples each)...[/cyan]"
+    ):
+        report = runner.probe_targets_sync(
+            targets,
+            target_path=resolved_path,
+            samples=samples,
+            timeout_secs=timeout,
+        )
+
+    _render_probe_report(report, format, console, strict)
 
 
 @app.command()

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
 from rich.console import Console
 from typer.testing import CliRunner
 
@@ -449,3 +450,105 @@ def test_cli_cloud_latest_and_logout(
     assert res_logout.exit_code == 0
     assert "Removed saved credentials" in res_logout.stdout
     assert store.load("dograh") is None
+
+
+def test_livekit_consent_install_and_local_doctor_option(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    fake_lk_client = _FakeRemoteClient(
+        agents=[RemoteAgent(id="livekit-cli", name="LiveKit Cloud Sessions (via lk CLI)")],
+        runs_by_agent={
+            "livekit-cli": [
+                RemoteRunSummary(
+                    id="lk-sess-1",
+                    name="room-demo",
+                    agent_id="livekit-cli",
+                    mode="livekit",
+                    is_completed=True,
+                )
+            ]
+        },
+        payload={
+            "sessionId": "lk-sess-1",
+            "framework": "livekit",
+            "spans": [
+                {
+                    "name": "llm_node",
+                    "startTimeUnixNano": 1_000_000_000,
+                    "endTimeUnixNano": 1_200_000_000,
+                    "attributes": [{"key": "gen_ai.ttft_ms", "value": {"doubleValue": 200.0}}],
+                }
+            ],
+        },
+    )
+
+    # Prompts: choice='1' (install lk), confirm install='y', confirm auth='y', select run='1', save report='n', another='n'
+    inputs = iter(["1", "y", "y", "1", "n", "n"])
+    monkeypatch.setattr(typer, "prompt", lambda *a, **kw: next(inputs))
+    monkeypatch.setattr(typer, "confirm", lambda *a, **kw: next(inputs) == "y")
+
+    buf = StringIO()
+    session = InteractiveCloudSession(
+        console=Console(file=buf, force_terminal=False, width=100),
+        store=CredentialStore(path=tmp_path / "cfg.json"),
+        livekit_factory=lambda pid, tok, url, use_cli: (
+            calls.append(f"factory:cli={use_cli}") or fake_lk_client
+        ),
+        lk_available_fn=lambda: False,
+        lk_install_cmd_fn=lambda: (["brew", "install", "livekit-cli"], "brew install livekit-cli"),
+        lk_installer=lambda: (calls.append("installed") or True),
+        lk_auth_runner=lambda: (calls.append("authed") or True),
+    )
+    report = session.run(platform="livekit", interactive=True)
+    assert report is not None
+    assert calls == ["installed", "authed", "factory:cli=True"]
+
+    # Option 3 prints Free LiveKitDoctor guide cleanly and exits without error
+    buf3 = StringIO()
+    inputs3 = iter(["3"])
+    monkeypatch.setattr(typer, "prompt", lambda *a, **kw: next(inputs3))
+    session3 = InteractiveCloudSession(
+        console=Console(file=buf3, force_terminal=False, width=100),
+        store=CredentialStore(path=tmp_path / "cfg3.json"),
+        lk_available_fn=lambda: False,
+    )
+    assert session3.run(platform="livekit", interactive=True) is None
+    assert "voicedoctor run" in buf3.getvalue()
+
+
+def test_livekit_inline_auth_retry_when_cli_not_logged_in(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    attempts = {"count": 0, "authed": False}
+
+    class _AuthOnceClient(_FakeRemoteClient):
+        def list_agents(self) -> list[RemoteAgent]:
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise RemoteClientError("LiveKit CLI error: Ensure you ran `lk cloud auth` first.")
+            return super().list_agents()
+
+    client = _AuthOnceClient(
+        agents=[RemoteAgent(id="livekit-cli", name="LiveKit Cloud Sessions")],
+        runs_by_agent={"livekit-cli": [RemoteRunSummary(id="r1", name="room", agent_id="livekit-cli")]},
+        payload={"sessionId": "r1", "framework": "livekit", "spans": []},
+    )
+    # prompt: mode='1', run='1', save='no'; confirm: run `lk cloud auth`=True, check another=False
+    prompts = iter(["1", "1", "no"])
+    confirms = iter([True, False])
+    monkeypatch.setattr(typer, "prompt", lambda *a, **kw: next(prompts))
+    monkeypatch.setattr(typer, "confirm", lambda *a, **kw: next(confirms))
+
+    session = InteractiveCloudSession(
+        console=Console(file=StringIO(), force_terminal=False),
+        store=CredentialStore(path=tmp_path / "cfg_retry.json"),
+        livekit_factory=lambda pid, tok, url, use_cli: client,
+        lk_available_fn=lambda: True,
+        lk_auth_runner=lambda: (attempts.__setitem__("authed", True) or True),
+    )
+    report = session.run(platform="livekit", interactive=True)
+    assert report is not None
+    assert attempts == {"count": 2, "authed": True}

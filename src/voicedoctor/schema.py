@@ -86,6 +86,47 @@ class ScanReport(BaseModel):
     summary_counts: dict[str, int] = Field(default_factory=dict)
 
 
+class EndpointProbeResult(BaseModel):
+    """Measured network latency breakdown for a single Voice AI endpoint."""
+
+    role: str  # stt | llm | tts | transport | custom
+    provider: str = "unknown"
+    url: str
+    host: str
+    port: int
+    scheme: str
+    source: str = "default"  # code | env | default | cli
+    resolved_ip: str | None = None
+    dns_ms: float | None = None
+    tcp_ms: float | None = None
+    tls_ms: float | None = None
+    handshake_ms: float | None = None
+    cold_total_ms: float | None = None
+    warm_rtts_ms: list[float] = Field(default_factory=list)
+    warm_p50_ms: float | None = None
+    warm_p95_ms: float | None = None
+    jitter_ms: float | None = None
+    reconnect_tax_ms: float | None = None
+    edge_hint: str | None = None
+    status_code: int | None = None
+    reachable: bool = True
+    error: str | None = None
+
+
+class ProbeReport(BaseModel):
+    """Top-level report returned by `voicedoctor probe`."""
+
+    tool_version: str
+    target_path: str | None = None
+    samples_per_endpoint: int = 5
+    cascade_warm_rtt_ms: float | None = None
+    cascade_cold_setup_ms: float | None = None
+    endpoints: list[EndpointProbeResult] = Field(default_factory=list)
+    score: int = Field(ge=0, le=100)
+    findings: list[Finding] = Field(default_factory=list)
+    summary_counts: dict[str, int] = Field(default_factory=dict)
+
+
 class TurnSummary(BaseModel):
     """Per-turn latency and event breakdown for an analyzed call."""
 
@@ -119,5 +160,46 @@ class AnalyzeReport(BaseModel):
     max_turn_latency_ms: float | None = None
     score: int = Field(ge=0, le=100)
     turns: list[TurnSummary] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+    summary_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class EndpointProbeResult(BaseModel):
+    """Measured network latency breakdown for a single Voice AI endpoint."""
+
+    role: str  # stt | llm | tts | transport | custom
+    provider: str = "unknown"
+    url: str
+    host: str
+    port: int
+    scheme: str
+    source: str = "default"  # code | env | default | cli
+    resolved_ip: str | None = None
+    dns_ms: float | None = None
+    tcp_ms: float | None = None
+    tls_ms: float | None = None
+    handshake_ms: float | None = None
+    cold_total_ms: float | None = None
+    warm_rtts_ms: list[float] = Field(default_factory=list)
+    warm_p50_ms: float | None = None
+    warm_p95_ms: float | None = None
+    jitter_ms: float | None = None
+    reconnect_tax_ms: float | None = None
+    edge_hint: str | None = None
+    status_code: int | None = None
+    reachable: bool = True
+    error: str | None = None
+
+
+class ProbeReport(BaseModel):
+    """Top-level report returned by `voicedoctor probe`."""
+
+    tool_version: str
+    target_path: str | None = None
+    samples_per_endpoint: int = 5
+    cascade_warm_rtt_ms: float | None = None
+    cascade_cold_setup_ms: float | None = None
+    endpoints: list[EndpointProbeResult] = Field(default_factory=list)
+    score: int = Field(ge=0, le=100)
     findings: list[Finding] = Field(default_factory=list)
     summary_counts: dict[str, int] = Field(default_factory=dict)

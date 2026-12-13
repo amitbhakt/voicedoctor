@@ -6,6 +6,8 @@ import base64
 import json
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -58,7 +60,7 @@ class LiveKitCloudClient(BaseRemoteClient):
         self._cli_runner = cli_runner or self._default_cli_runner
 
         if self._use_cli:
-            if not cli_runner and not shutil.which("lk"):
+            if not cli_runner and not self.is_lk_cli_available():
                 raise RemoteClientError(
                     "LiveKit CLI (`lk`) was not found on PATH. Install it or use Session Token mode."
                 )
@@ -78,14 +80,57 @@ class LiveKitCloudClient(BaseRemoteClient):
                 )
 
     @staticmethod
-    def is_lk_cli_available() -> bool:
-        return shutil.which("lk") is not None
+    def find_lk_executable() -> str | None:
+        found = shutil.which("lk")
+        if found:
+            return found
+        for candidate in (Path("/opt/homebrew/bin/lk"), Path("/usr/local/bin/lk"), Path.home() / ".local/bin/lk"):
+            if candidate.is_file():
+                return str(candidate)
+        return None
+
+    @classmethod
+    def is_lk_cli_available(cls) -> bool:
+        return cls.find_lk_executable() is not None
 
     @staticmethod
-    def _default_cli_runner(args: list[str]) -> str:
+    def detect_install_command() -> tuple[list[str] | None, str]:
+        """Return (argv, display_command) for installing `lk` via official package channels."""
+        if shutil.which("brew"):
+            return ["brew", "install", "livekit-cli"], "brew install livekit-cli"
+        if sys.platform.startswith("linux") and shutil.which("curl"):
+            cmd = "curl -sSL https://get.livekit.io/cli | sh"
+            return ["sh", "-c", cmd], cmd
+        return None, "Install manually from https://docs.livekit.io/home/cli/cli-setup/"
+
+    @classmethod
+    def install_lk_cli(cls) -> bool:
+        argv, _ = cls.detect_install_command()
+        if argv is None:
+            return False
+        try:
+            proc = subprocess.run(argv, check=False)
+            return proc.returncode == 0
+        except OSError:
+            return False
+
+    @classmethod
+    def run_lk_cloud_auth(cls) -> bool:
+        lk_bin = cls.find_lk_executable() or "lk"
+        try:
+            proc = subprocess.run([lk_bin, "cloud", "auth"], check=False)
+            return proc.returncode == 0
+        except OSError:
+            return False
+
+    @classmethod
+    def _default_cli_runner(cls, args: list[str]) -> str:
+        resolved_args = list(args)
+        if resolved_args and resolved_args[0] == "lk":
+            resolved_args[0] = cls.find_lk_executable() or "lk"
         try:
             proc = subprocess.run(
-                args,
+                resolved_args,
                 capture_output=True,
                 text=True,
                 timeout=25,

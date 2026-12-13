@@ -44,6 +44,10 @@ class InteractiveCloudSession:
         langfuse_factory: Callable[[str, str, str], BaseRemoteClient] | None = None,
         livekit_factory: Callable[[str | None, str | None, str, bool], BaseRemoteClient] | None = None,
         analyzer: TraceAnalyzer | None = None,
+        lk_available_fn: Callable[[], bool] | None = None,
+        lk_install_cmd_fn: Callable[[], tuple[list[str] | None, str]] | None = None,
+        lk_installer: Callable[[], bool] | None = None,
+        lk_auth_runner: Callable[[], bool] | None = None,
     ) -> None:
         self._console = console or Console()
         self._store = store or CredentialStore()
@@ -62,6 +66,10 @@ class InteractiveCloudSession:
             )
         )
         self._analyzer = analyzer or TraceAnalyzer()
+        self._lk_available_fn = lk_available_fn or LiveKitCloudClient.is_lk_cli_available
+        self._lk_install_cmd_fn = lk_install_cmd_fn or LiveKitCloudClient.detect_install_command
+        self._lk_installer = lk_installer or LiveKitCloudClient.install_lk_cli
+        self._lk_auth_runner = lk_auth_runner or LiveKitCloudClient.run_lk_cloud_auth
 
     def run(
         self,
@@ -217,8 +225,24 @@ class InteractiveCloudSession:
                 else:
                     client = self._dograh_factory(key1, chosen_url)
 
-                with status_console.status(f"[cyan]Connecting to {platform.title()}...[/cyan]"):
-                    agents = client.list_agents()
+                try:
+                    with status_console.status(f"[cyan]Connecting to {platform.title()}...[/cyan]"):
+                        agents = client.list_agents()
+                except RemoteClientError as exc:
+                    if not non_interactive and platform == "livekit" and use_lk_cli:
+                        self._console.print(f"[bold red]Connection failed:[/bold red] {exc}")
+                        if typer.confirm("Run `lk cloud auth` now to sign in to LiveKit Cloud?", default=True):
+                            if self._lk_auth_runner():
+                                self._console.print("[green]LiveKit sign-in complete — retrying connection...[/green]")
+                                with status_console.status(f"[cyan]Connecting to {platform.title()}...[/cyan]"):
+                                    agents = client.list_agents()
+                            else:
+                                self._console.print("[yellow]`lk cloud auth` did not complete cleanly.[/yellow]")
+                                raise
+                        else:
+                            raise
+                    else:
+                        raise
 
                 if should_offer_save and interactive and not latest and not use_lk_cli:
                     if typer.confirm(
@@ -359,7 +383,7 @@ class InteractiveCloudSession:
                 False,
             )
 
-        lk_installed = LiveKitCloudClient.is_lk_cli_available()
+        lk_installed = self._lk_available_fn()
         if non_interactive:
             if lk_installed:
                 return "livekit-cli", None, chosen_url, True, False
@@ -392,17 +416,59 @@ class InteractiveCloudSession:
             if typer.confirm("Continue with this saved LiveKit account?", default=True):
                 return saved.api_key, saved.secondary_key, saved.base_url, False, False
 
-        self._console.print(
-            Panel(
-                "[bold]How LiveKit Cloud auth works[/bold]\n"
-                "LiveKit API Keys/Room Tokens only join rooms—they cannot read call history.\n"
-                "  • [bold green]Easiest (works on Free & all plans):[/bold green] "
-                "`brew install livekit-cli && lk cloud auth`\n"
-                "  • [bold]Alternative:[/bold] Use [cyan]Langfuse Cloud[/cyan] if your LiveKit agent exports traces there.",
-                border_style="yellow",
-                expand=False,
-            )
-        )
+        if not lk_installed:
+            while True:
+                self._console.print(
+                    Panel(
+                        "[bold]Connect to LiveKit[/bold]\n"
+                        "LiveKit API Keys/Room Tokens only join rooms—they cannot read cloud call history.\n\n"
+                        "  [cyan]1.[/cyan] Install LiveKit CLI (`lk`) & sign in  [bold green](Recommended — works on all plans, no tokens)[/bold green]\n"
+                        "  [cyan]2.[/cyan] Paste a LiveKit Cloud Session Token\n"
+                        "  [cyan]3.[/cyan] Use Free `LiveKitDoctor` locally       [dim](run `voicedoctor run your_agent.py` — 0 cloud setup)[/dim]\n"
+                        "  [cyan]q.[/cyan] Go back",
+                        border_style="cyan",
+                        expand=False,
+                    )
+                )
+                choice = typer.prompt("Choose 1, 2, 3, or q", default="1").strip().lower()
+                if choice in ("q", "quit", "exit"):
+                    return None
+                if choice == "1":
+                    argv, display_cmd = self._lk_install_cmd_fn()
+                    if argv is None:
+                        self._console.print(f"[yellow]Automatic install unavailable here. {display_cmd}[/yellow]")
+                        continue
+                    if typer.confirm(f"Install LiveKit CLI now using `{display_cmd}`?", default=True):
+                        self._console.print(f"[cyan]Running `{display_cmd}`...[/cyan]")
+                        if not self._lk_installer():
+                            self._console.print(
+                                "[bold red]LiveKit CLI installation failed.[/bold red] "
+                                "You can still paste a Session Token (option 2) or use `voicedoctor run` (option 3)."
+                            )
+                            continue
+                        self._console.print("[bold green]LiveKit CLI (`lk`) installed![/bold green]")
+                        if typer.confirm("Run `lk cloud auth` now to sign in (opens browser)?", default=True):
+                            self._lk_auth_runner()
+                        return "livekit-cli", None, chosen_url, True, False
+                    continue
+                if choice == "2":
+                    break
+                if choice == "3":
+                    self._console.print(
+                        Panel(
+                            "[bold green]LiveKitDoctor — 100% Free Local Diagnostics[/bold green]\n"
+                            "Zero LiveKit CLI, zero paid plan, zero cloud tokens needed:\n\n"
+                            "  • Run your agent script directly:\n"
+                            "    [bold cyan]voicedoctor run my_livekit_agent.py console[/bold cyan]\n"
+                            "  • Or add 1 line in Python:\n"
+                            "    [bold cyan]from voicedoctor import LiveKitDoctor; LiveKitDoctor.attach(session)[/bold cyan]",
+                            border_style="green",
+                            expand=False,
+                        )
+                    )
+                    return None
+                self._console.print(f"[yellow]Please enter 1, 2, 3, or q (got '{choice}').[/yellow]")
+
         tok = typer.prompt("Paste a LiveKit Cloud Session Token (or q to go back)").strip()
         if tok.lower() in ("q", "quit"):
             return None

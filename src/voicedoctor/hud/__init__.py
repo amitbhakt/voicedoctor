@@ -1,6 +1,7 @@
 """Terminal and exportable HUD reporters for voicedoctor."""
 
 from voicedoctor.hud.base import BaseReporter
+from voicedoctor.hud.probe_hud import ProbeMarkdownReporter, ProbeTerminalHudReporter
 from voicedoctor.hud.terminal import (
     JsonReporter,
     MarkdownReporter,
@@ -14,6 +15,8 @@ __all__ = [
     "BaseReporter",
     "JsonReporter",
     "MarkdownReporter",
+    "ProbeMarkdownReporter",
+    "ProbeTerminalHudReporter",
     "TerminalHudReporter",
     "TraceMarkdownReporter",
     "TraceTerminalHudReporter",

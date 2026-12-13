@@ -8,6 +8,11 @@ Framework-agnostic diagnostic CLI and HUD for Voice AI infrastructure (Pipecat, 
 # Scan any Voice AI repository for latency, streaming, audio, and cost-leaking settings bugs
 uvx voicedoctor scan /path/to/your-voice-agent
 
+# Measure real network RTT (DNS/TCP/TLS/WebSocket) from your host to STT, LLM, and TTS endpoints
+uvx voicedoctor probe /path/to/your-voice-agent
+# Or probe explicit endpoints directly:
+uvx voicedoctor probe --stt wss://api.deepgram.com --llm https://api.openai.com --tts wss://api.cartesia.ai
+
 # Output JSON for CI/scripts
 uvx voicedoctor scan /path/to/your-voice-agent --format json
 
