@@ -17,6 +17,7 @@ class RemoteAgent(BaseModel):
 
     id: int | str
     name: str
+    total_runs: int | None = None
 
 
 class RemoteRunSummary(BaseModel):

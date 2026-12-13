@@ -65,43 +65,60 @@ def _render_analyze_report(
 
 
 def _run_welcome_wizard(console: Console) -> None:
-    console.print(
-        Panel(
-            "[bold cyan]Welcome to Voice Doctor![/bold cyan]\n"
-            "Pick what you want to diagnose:\n\n"
-            "  [bold]1.[/bold] Check a call from Dograh Cloud  [dim](only needs your API key)[/dim]\n"
-            "  [bold]2.[/bold] Check a saved call trace file on this computer  [dim](.json)[/dim]\n"
-            "  [bold]3.[/bold] Check a Voice AI project folder for settings/latency bugs",
-            border_style="cyan",
-            expand=False,
+    while True:
+        console.print(
+            Panel(
+                "[bold cyan]Voice Doctor — Universal Voice AI Diagnostics[/bold cyan]\n"
+                "Where do you want to diagnose?\n\n"
+                "  [bold]1.[/bold] Local project / codebase   [dim](Pipecat, LiveKit Agents, custom Python/YAML)[/dim]\n"
+                "  [bold]2.[/bold] Cloud / Hosted platform    [dim](Dograh, Langfuse / LiveKit / OTel traces)[/dim]\n"
+                "  [bold]3.[/bold] Saved call trace file      [dim](.json — Dograh, Langfuse, or OpenTelemetry)[/dim]\n"
+                "  [bold]q.[/bold] Quit",
+                border_style="cyan",
+                expand=False,
+            )
         )
-    )
-    choice = typer.prompt("Enter 1, 2, or 3", default="1").strip()
-    if choice == "1":
-        try:
-            InteractiveCloudSession(console=console).run(interactive=True)
-        except (RemoteClientError, UnsupportedTraceFormatError) as exc:
-            console.print(f"[bold red]Error:[/bold red] {exc}")
-            raise typer.Exit(code=2) from exc
-    elif choice == "2":
-        file_str = typer.prompt("Path to call trace .json file").strip()
-        try:
-            report = TraceAnalyzer().analyze_file(Path(file_str))
-        except (FileNotFoundError, UnsupportedTraceFormatError) as exc:
-            console.print(f"[bold red]Error:[/bold red] {exc}")
-            raise typer.Exit(code=2) from exc
-        TraceTerminalHudReporter(console=console).render(report)
-    elif choice == "3":
-        folder_str = typer.prompt("Path to project folder", default=".").strip()
-        try:
-            report = ProjectScanner().scan(Path(folder_str))
-        except FileNotFoundError as exc:
-            console.print(f"[bold red]Error:[/bold red] {exc}")
-            raise typer.Exit(code=2) from exc
-        TerminalHudReporter(console=console).render(report)
-    else:
-        console.print(f"[red]Unknown choice '{choice}'. Run `voicedoctor --help` for options.[/red]")
-        raise typer.Exit(code=2)
+        choice = typer.prompt("Enter 1, 2, 3, or q", default="1").strip().lower()
+        if choice in ("q", "quit", "exit"):
+            return
+
+        if choice == "1":
+            folder_str = typer.prompt("Path to project folder (or q to go back)", default=".").strip()
+            if folder_str.lower() in ("q", "quit"):
+                continue
+            try:
+                report = ProjectScanner().scan(Path(folder_str))
+            except FileNotFoundError as exc:
+                console.print(f"[bold red]Not found:[/bold red] {exc}")
+                continue
+            TerminalHudReporter(console=console).render(report)
+            if not typer.confirm("Do another check?", default=False):
+                return
+
+        elif choice == "2":
+            try:
+                InteractiveCloudSession(console=console).run(interactive=True)
+            except (RemoteClientError, UnsupportedTraceFormatError) as exc:
+                console.print(f"[bold red]Error:[/bold red] {exc}")
+                continue
+            if not typer.confirm("Return to main menu?", default=False):
+                return
+
+        elif choice == "3":
+            file_str = typer.prompt("Path to call trace .json file (or q to go back)").strip()
+            if file_str.lower() in ("q", "quit"):
+                continue
+            try:
+                report = TraceAnalyzer().analyze_file(Path(file_str))
+            except (FileNotFoundError, UnsupportedTraceFormatError) as exc:
+                console.print(f"[bold red]Error:[/bold red] {exc}")
+                continue
+            TraceTerminalHudReporter(console=console).render(report)
+            if not typer.confirm("Do another check?", default=False):
+                return
+
+        else:
+            console.print(f"[yellow]Please enter 1, 2, 3, or q (got '{choice}').[/yellow]")
 
 
 @app.callback(invoke_without_command=True)
@@ -138,7 +155,7 @@ def scan(
         help="Include test files when scanning a directory.",
     ),
 ) -> None:
-    """Scan any Voice AI codebase for latency, streaming, audio, and settings bugs."""
+    """Scan any local Voice AI codebase (Pipecat, LiveKit, custom) for settings bugs."""
     console = Console()
     scanner = ProjectScanner()
     try:
@@ -158,7 +175,7 @@ def scan(
 def analyze(
     trace_file: Optional[Path] = typer.Argument(
         None,
-        help="Local call trace JSON file. Omit to pick a call from Dograh Cloud interactively.",
+        help="Local call trace JSON file (Dograh, Langfuse, or OTLP). Omit to connect to Cloud.",
     ),
     format: OutputFormat = typer.Option(
         OutputFormat.TERMINAL,
@@ -172,7 +189,7 @@ def analyze(
         help="Exit with code 1 if any critical issues are found.",
     ),
 ) -> None:
-    """Analyze a call trace file, or omit the file to connect to Dograh Cloud."""
+    """Analyze a call trace file, or omit the file to connect to a cloud platform."""
     console = Console()
     if trace_file is None:
         try:
@@ -198,29 +215,41 @@ def analyze(
 
 @app.command()
 def cloud(
+    platform: Optional[str] = typer.Option(
+        None,
+        "--platform",
+        "-p",
+        help="Cloud platform: 'dograh' or 'langfuse' (omit for interactive menu).",
+    ),
     api_key: Optional[str] = typer.Option(
         None,
         "--api-key",
         "-k",
-        help="Dograh API key (or set DOGRAH_API_KEY, or enter when prompted).",
+        help="API key (or Langfuse Public Key).",
+    ),
+    secret_key: Optional[str] = typer.Option(
+        None,
+        "--secret-key",
+        "-s",
+        help="Langfuse Secret Key (when using --platform langfuse).",
     ),
     url: Optional[str] = typer.Option(
         None,
         "--url",
         "-u",
-        help="Dograh URL (defaults to https://app.dograh.com).",
+        help="Custom server URL (defaults to Dograh Cloud or Langfuse Cloud).",
     ),
     workflow_id: Optional[int] = typer.Option(
         None,
         "--workflow-id",
         "-w",
-        help="Skip workflow prompt by passing a workflow ID.",
+        help="Skip workflow selection by passing a workflow ID.",
     ),
-    run_id: Optional[int] = typer.Option(
+    run_id: Optional[str] = typer.Option(
         None,
         "--run-id",
         "-r",
-        help="Skip call selection by passing a run ID.",
+        help="Skip call selection by passing a run/trace ID.",
     ),
     latest: bool = typer.Option(
         False,
@@ -239,11 +268,13 @@ def cloud(
         help="Exit with code 1 if any critical issues are found.",
     ),
 ) -> None:
-    """One-command interactive Dograh Cloud / self-hosted call analyzer."""
+    """One-command interactive analyzer for Dograh Cloud, Langfuse (Pipecat/LiveKit), or self-hosted."""
     console = Console()
     try:
         InteractiveCloudSession(console=console).run(
+            platform=platform,
             api_key=api_key,
+            secret_key=secret_key,
             url=url,
             workflow_id=workflow_id,
             run_id=run_id,
@@ -258,10 +289,17 @@ def cloud(
 
 
 @app.command()
-def logout() -> None:
-    """Remove saved Dograh credentials from this computer."""
+def logout(
+    platform: Optional[str] = typer.Option(
+        None,
+        "--platform",
+        "-p",
+        help="Clear credentials for a specific platform ('dograh' or 'langfuse'), or all if omitted.",
+    ),
+) -> None:
+    """Remove saved cloud credentials from this computer."""
     store = CredentialStore()
-    if store.clear():
+    if store.clear(platform=platform):
         typer.echo(f"Removed saved credentials from {store.path}")
     else:
         typer.echo("No saved credentials found.")

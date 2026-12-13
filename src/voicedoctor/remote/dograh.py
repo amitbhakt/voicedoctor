@@ -75,14 +75,32 @@ class DograhCloudClient(BaseRemoteClient):
         return self._http_get(f"{self._api_base}{path}", self._headers(), self._timeout)
 
     def list_agents(self) -> list[RemoteAgent]:
-        data = self._get_json("/workflow/summary")
+        try:
+            data = self._get_json("/workflow/fetch")
+        except RemoteClientError as exc:
+            # Older servers may only expose /workflow/summary without run counts.
+            if "404" in str(exc) or "405" in str(exc):
+                data = self._get_json("/workflow/summary")
+            else:
+                raise
+
         if not isinstance(data, list):
-            raise RemoteClientError("Unexpected response from /workflow/summary.")
-        return [
-            RemoteAgent(id=item["id"], name=str(item.get("name") or f"Workflow {item['id']}"))
+            raise RemoteClientError("Unexpected response from Dograh workflows endpoint.")
+
+        agents = [
+            RemoteAgent(
+                id=item["id"],
+                name=str(item.get("name") or f"Workflow {item['id']}"),
+                total_runs=int(item["total_runs"])
+                if isinstance(item.get("total_runs"), int)
+                else None,
+            )
             for item in data
             if isinstance(item, dict) and "id" in item
         ]
+        # Put workflows that actually have recorded calls first so users don't hit 0-call drafts.
+        agents.sort(key=lambda a: (0 if (a.total_runs or 0) > 0 else 1, -(a.total_runs or 0)))
+        return agents
 
     def list_runs(self, agent_id: int | str, limit: int = 10) -> list[RemoteRunSummary]:
         data = self._get_json(f"/workflow/{agent_id}/runs?limit={limit}&sort_order=desc")

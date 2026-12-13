@@ -2,6 +2,7 @@
 
 from voicedoctor.trace.ingestors.base import BaseTraceIngestor
 from voicedoctor.trace.ingestors.dograh_run import DograhRunIngestor
+from voicedoctor.trace.ingestors.langfuse import LangfuseIngestor
 from voicedoctor.trace.ingestors.otlp import OTLPIngestor
 
-__all__ = ["BaseTraceIngestor", "DograhRunIngestor", "OTLPIngestor"]
+__all__ = ["BaseTraceIngestor", "DograhRunIngestor", "LangfuseIngestor", "OTLPIngestor"]

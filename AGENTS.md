@@ -50,15 +50,16 @@ schema.py (ScanReport, Finding)  -->  hud/terminal.py (Rich HUD / JSON / Markdow
 | `pyproject.toml` | Package config, dependencies (`pydantic`, `rich`, `typer`), CLI entrypoint `voicedoctor = "voicedoctor.cli:main"`. |
 | `src/voicedoctor/cli.py` | Typer CLI commands (`voicedoctor` guided wizard, `scan`, `analyze`, `cloud`, `logout`, `version`). |
 | `src/voicedoctor/remote/base.py` | `BaseRemoteClient` ABC, `RemoteAgent`, `RemoteRunSummary`, `RemoteClientError`. |
-| `src/voicedoctor/remote/dograh.py` | `DograhCloudClient` (stdlib `urllib.request`, supports `https://app.dograh.com` or self-hosted). |
-| `src/voicedoctor/remote/config_store.py` | `CredentialStore` saving `~/.voicedoctor/config.json` with `0o600` permissions. |
-| `src/voicedoctor/remote/session.py` | `InteractiveCloudSession` guided non-dev UX flow for selecting workflows/calls and saving reports. |
+| `src/voicedoctor/remote/dograh.py` | `DograhCloudClient` (stdlib `urllib.request`, supports `https://app.dograh.com` or self-hosted, uses `/workflow/fetch` + `/workflow/summary` fallback). |
+| `src/voicedoctor/remote/langfuse.py` | `LangfuseCloudClient` (stdlib `urllib.request`, Basic Auth for Pipecat/LiveKit/custom OTel traces). |
+| `src/voicedoctor/remote/config_store.py` | `CredentialStore` saving multi-platform `~/.voicedoctor/config.json` with `0o600` permissions. |
+| `src/voicedoctor/remote/session.py` | `InteractiveCloudSession` platform-neutral UX loop with visible key paste, zero-call recovery, and report export. |
 | `src/voicedoctor/schema.py` | Public output schemas (`ScanReport`, `AnalyzeReport`, `TurnSummary`, `Finding`, `Severity`, `Category`, `EvidenceGrade`, `Framework`, `SourceLocation`). |
 | `src/voicedoctor/hud/base.py` | Abstract `BaseReporter` contract and relative path formatting helper. |
 | `src/voicedoctor/hud/terminal.py` | `TerminalHudReporter`, `MarkdownReporter`, and `JsonReporter` implementations for `ScanReport`. |
 | `src/voicedoctor/hud/trace_hud.py` | `TraceTerminalHudReporter` and `TraceMarkdownReporter` for `AnalyzeReport` call waterfalls. |
 | `src/voicedoctor/trace/analyzer.py` | `TraceAnalyzer` orchestrating trace ingestion, deterministic rules, and grading (no LLM calls). |
-| `src/voicedoctor/trace/ingestors/*.py` | `BaseTraceIngestor` ABC, `DograhRunIngestor`, and `OTLPIngestor`. |
+| `src/voicedoctor/trace/ingestors/*.py` | `BaseTraceIngestor` ABC, `DograhRunIngestor`, `LangfuseIngestor`, and `OTLPIngestor`. |
 | `src/voicedoctor/trace/rules/*.py` | `BaseTraceRule` ABC, `TraceRuleRegistry`, and deterministic `TRACE_RULES`. |
 | `src/voicedoctor/scanner/runner.py` | `ProjectScanner` class (and `scan_path` facade) orchestrating files, env/config scanners, adapters, rules, and grading. |
 | `src/voicedoctor/scanner/models.py` | Normalized intermediate representation (`NormalizedProject`, `PipelineCascade`, `STTConfig`, `TTSConfig`, `LLMConfig`, `VADTurnConfig`, `PipelineRuntimeConfig`, `AsyncAntiPattern`, `EnvConfig`). |

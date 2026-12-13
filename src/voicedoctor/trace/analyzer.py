@@ -10,7 +10,12 @@ from typing import Any, Sequence
 from voicedoctor import __version__
 from voicedoctor.scanner.rules import HealthGrader
 from voicedoctor.schema import AnalyzeReport, Severity, TurnSummary
-from voicedoctor.trace.ingestors import BaseTraceIngestor, DograhRunIngestor, OTLPIngestor
+from voicedoctor.trace.ingestors import (
+    BaseTraceIngestor,
+    DograhRunIngestor,
+    LangfuseIngestor,
+    OTLPIngestor,
+)
 from voicedoctor.trace.models import CallTrace
 from voicedoctor.trace.rules import TraceRuleRegistry
 
@@ -29,7 +34,9 @@ class TraceAnalyzer:
         grader: HealthGrader | None = None,
     ) -> None:
         self._ingestors = tuple(
-            ingestors if ingestors is not None else (DograhRunIngestor(), OTLPIngestor())
+            ingestors
+            if ingestors is not None
+            else (DograhRunIngestor(), LangfuseIngestor(), OTLPIngestor())
         )
         self._registry = registry or TraceRuleRegistry()
         self._grader = grader or HealthGrader()
