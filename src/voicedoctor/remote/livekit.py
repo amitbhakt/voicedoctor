@@ -238,6 +238,23 @@ class LiveKitCloudClient(BaseRemoteClient):
             if isinstance(p, dict) and p.get("id")
         ]
 
+    def get_probe_urls(self) -> list[str]:
+        """Return configured LiveKit WebSocket/API URLs for Phase 2 network probing."""
+        urls: list[str] = []
+        if self._use_cli:
+            try:
+                raw = self._cli_runner(["lk", "project", "list", "-q", "--json"])
+                projects = json.loads(raw)
+                if isinstance(projects, list):
+                    for proj in projects:
+                        if isinstance(proj, dict) and proj.get("url"):
+                            urls.append(str(proj["url"]))
+            except Exception:
+                pass
+        elif self._base_url:
+            urls.append(self._base_url)
+        return urls
+
     def list_runs(self, agent_id: int | str = "livekit", limit: int = 10) -> list[RemoteRunSummary]:
         if self._use_cli:
             raw = self._cli_runner(

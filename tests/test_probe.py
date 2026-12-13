@@ -8,6 +8,10 @@ from io import StringIO
 from pathlib import Path
 import socket
 
+from typing import Any
+
+import pytest
+import typer
 from rich.console import Console
 from typer.testing import CliRunner
 
@@ -17,11 +21,17 @@ from voicedoctor.probe import (
     AsyncNetworkProber,
     EndpointResolver,
     EndpointTarget,
+    InteractiveProbeSession,
     NetworkProbeRunner,
     ProbeRuleRegistry,
     parse_endpoint_url,
+    provider_default_url,
 )
+from voicedoctor.probe.prober import BaseEndpointProber
+from voicedoctor.remote import CredentialStore, InteractiveCloudSession, LiveKitCloudClient
+from voicedoctor.remote.base import BaseRemoteClient, RemoteAgent, RemoteRunSummary
 from voicedoctor.schema import EndpointProbeResult, EvidenceGrade, ProbeReport, Severity
+from voicedoctor.trace.models import CallServiceSnapshot, CallTrace
 
 
 def test_parse_endpoint_url_and_resolver_from_project_and_cli(tmp_path: Path) -> None:
@@ -273,3 +283,198 @@ def test_probe_hud_and_cli_end_to_end_json_md_and_strict(tmp_path: Path) -> None
     assert parsed["endpoints"][0]["reachable"] is False
     assert parsed["findings"][0]["rule_id"] == "PROBE_ENDPOINT_UNREACHABLE"
     assert parsed["findings"][0]["evidence_grade"] == EvidenceGrade.PROBED_NETWORK.value
+
+
+class _StubProber(BaseEndpointProber):
+    def __init__(self) -> None:
+        self.probed_targets: list[EndpointTarget] = []
+
+    async def probe_all(
+        self,
+        targets: Any,
+        *,
+        samples: int = 5,
+        timeout_secs: float = 5.0,
+    ) -> list[EndpointProbeResult]:
+        t_list = list(targets)
+        self.probed_targets.extend(t_list)
+        return [
+            EndpointProbeResult(
+                role=t.role,
+                provider=t.provider,
+                url=t.url,
+                host=t.host,
+                port=t.port,
+                scheme=t.scheme,
+                source=t.source,
+                dns_ms=2.0,
+                tcp_ms=12.0,
+                tls_ms=18.0,
+                handshake_ms=15.0,
+                cold_total_ms=47.0,
+                warm_rtts_ms=[12.0] * samples,
+                warm_p50_ms=12.0,
+                warm_p95_ms=12.0,
+                jitter_ms=0.0,
+                reconnect_tax_ms=35.0,
+                reachable=True,
+            )
+            for t in t_list
+        ]
+
+
+class _FakePlatformClient(BaseRemoteClient):
+    def __init__(self, agents: list[RemoteAgent], runs: list[RemoteRunSummary], payload: dict[str, Any]) -> None:
+        self._agents = agents
+        self._runs = runs
+        self._payload = payload
+
+    def list_agents(self) -> list[RemoteAgent]:
+        return self._agents
+
+    def list_runs(self, agent_id: int | str = 1, limit: int = 10) -> list[RemoteRunSummary]:
+        return self._runs
+
+    def fetch_run(self, agent_id: int | str, run_id: int | str) -> dict[str, Any]:
+        return self._payload
+
+
+def test_resolve_from_trace_and_provider_default_url() -> None:
+    assert provider_default_url("stt", "deepgram-nova") == "wss://api.deepgram.com/v1/listen"
+    trace = CallTrace(
+        call_id="c1",
+        source_format="dograh_run",
+        services={
+            "stt": CallServiceSnapshot(role="stt", provider="deepgram"),
+            "llm": CallServiceSnapshot(role="llm", provider="openai", base_url="https://vllm.mycorp.com/v1"),
+            "tts": CallServiceSnapshot(role="tts", provider="cartesia"),
+        },
+    )
+    targets = EndpointResolver().resolve_from_trace(
+        trace,
+        transport_url="https://app.dograh.com",
+        transport_provider="dograh",
+    )
+    by_role = {t.role: t for t in targets}
+    assert by_role["transport"].host == "app.dograh.com"
+    assert by_role["stt"].host == "api.deepgram.com"
+    assert by_role["llm"].host == "vllm.mycorp.com"
+    assert by_role["tts"].host == "api.cartesia.ai"
+
+
+def test_interactive_probe_session_dograh_and_livekit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Interactive Dograh choice: connects, pulls STT/LLM/TTS from latest Dograh run, and probes cascade
+    dograh_payload = {
+        "id": 99,
+        "mode": "smallwebrtc",
+        "is_completed": True,
+        "realtime_feedback_events": [],
+        "model_configuration_snapshot": {
+            "services": {
+                "stt": {"provider": "deepgram"},
+                "llm": {"provider": "openai"},
+                "tts": {"provider": "cartesia"},
+            }
+        },
+    }
+    fake_dograh = _FakePlatformClient(
+        agents=[RemoteAgent(id=1, name="Support Bot", total_runs=1)],
+        runs=[RemoteRunSummary(id=99, name="WR-99", agent_id=1, is_completed=True)],
+        payload=dograh_payload,
+    )
+    prober_dograh = _StubProber()
+    cloud_dograh = InteractiveCloudSession(
+        console=Console(file=StringIO(), force_terminal=False),
+        store=CredentialStore(path=tmp_path / "cfg1.json"),
+        dograh_factory=lambda k, u: fake_dograh,
+    )
+    # Prompt order: mode='1' (Dograh), paste api_key='dg_k' ; Confirm: save key=False
+    prompts = iter(["1", "dg_k"])
+    monkeypatch.setattr(typer, "prompt", lambda *a, **kw: next(prompts))
+    monkeypatch.setattr(typer, "confirm", lambda *a, **kw: False)
+
+    probe_sess = InteractiveProbeSession(
+        console=Console(file=StringIO(), force_terminal=False),
+        cloud_session=cloud_dograh,
+        runner=NetworkProbeRunner(prober=prober_dograh),
+    )
+    report = probe_sess.run(samples=2, interactive=True)
+    assert report is not None
+    roles = {t.role for t in prober_dograh.probed_targets}
+    assert {"transport", "stt", "llm", "tts"}.issubset(roles)
+
+    # 2. Interactive LiveKit choice: pulls project wss:// URL from `lk project list`, supplements stack when traces empty
+    def fake_lk_cli(args: list[str]) -> str:
+        if "project" in args:
+            return json.dumps([{"name": "amit", "url": "wss://amit-demo.livekit.cloud"}])
+        if "session" in args and "list" in args:
+            return json.dumps({"items": [], "pageInfo": {}})
+        return json.dumps([])
+
+    lk_client = LiveKitCloudClient(use_cli=True, cli_runner=fake_lk_cli)
+    prober_lk = _StubProber()
+    cloud_lk = InteractiveCloudSession(
+        console=Console(file=StringIO(), force_terminal=False),
+        store=CredentialStore(path=tmp_path / "cfg2.json"),
+        livekit_factory=lambda pid, tok, url, use_cli: lk_client,
+        lk_available_fn=lambda: True,
+    )
+    # Prompts: mode='2' (LiveKit), connect mode='1' (lk CLI), extra stack='1' (standard STT/LLM/TTS)
+    prompts_lk = iter(["2", "1", "1"])
+    monkeypatch.setattr(typer, "prompt", lambda *a, **kw: next(prompts_lk))
+
+    probe_lk = InteractiveProbeSession(
+        console=Console(file=StringIO(), force_terminal=False),
+        cloud_session=cloud_lk,
+        runner=NetworkProbeRunner(prober=prober_lk),
+    )
+    report_lk = probe_lk.run(samples=2, interactive=True)
+    assert report_lk is not None
+    assert any(t.host == "amit-demo.livekit.cloud" and t.role == "transport" for t in prober_lk.probed_targets)
+    assert any(t.role == "stt" for t in prober_lk.probed_targets)
+
+    # 3. `voicedoctor probe --platform dograh --api-key ... --format json` CLI path
+    monkeypatch.setattr(
+        "voicedoctor.remote.session.DograhCloudClient",
+        lambda api_key, base_url: fake_dograh,
+    )
+    monkeypatch.setattr(
+        NetworkProbeRunner,
+        "probe_targets_sync",
+        lambda self, targets, **kw: NetworkProbeRunner(prober=prober_dograh).build_report(
+            results=[
+                EndpointProbeResult(
+                    role=t.role,
+                    provider=t.provider,
+                    url=t.url,
+                    host=t.host,
+                    port=t.port,
+                    scheme=t.scheme,
+                    dns_ms=1.0,
+                    tcp_ms=10.0,
+                    tls_ms=15.0,
+                    handshake_ms=12.0,
+                    cold_total_ms=38.0,
+                    warm_rtts_ms=[10.0],
+                    warm_p50_ms=10.0,
+                    warm_p95_ms=10.0,
+                    jitter_ms=0.0,
+                    reconnect_tax_ms=28.0,
+                    reachable=True,
+                )
+                for t in targets
+            ],
+            target_path=kw.get("target_path"),
+            samples=kw.get("samples", 5),
+        ),
+    )
+    res = CliRunner().invoke(
+        app,
+        ["probe", "--platform", "dograh", "--api-key", "dg_cli", "--format", "json"],
+    )
+    assert res.exit_code == 0, res.output
+    data = json.loads(res.stdout)
+    assert any(ep["role"] == "transport" and ep["provider"] == "dograh" for ep in data["endpoints"])

@@ -71,6 +71,43 @@ class InteractiveCloudSession:
         self._lk_installer = lk_installer or LiveKitCloudClient.install_lk_cli
         self._lk_auth_runner = lk_auth_runner or LiveKitCloudClient.run_lk_cloud_auth
 
+    def connect(
+        self,
+        *,
+        platform: str | None = None,
+        self_hosted: bool = False,
+        api_key: str | None = None,
+        secret_key: str | None = None,
+        url: str | None = None,
+        non_interactive: bool = False,
+        interactive: bool = True,
+        latest: bool = False,
+        output_format: str = "terminal",
+    ) -> tuple[str | None, BaseRemoteClient | None, str, list[RemoteAgent]]:
+        """Resolve platform, authenticate cleanly, and return (platform, client, url, agents)."""
+        status_console = self._console if output_format == "terminal" else Console(stderr=True)
+        chosen_platform = self._resolve_platform(
+            platform=platform,
+            self_hosted=self_hosted,
+            api_key=api_key,
+            secret_key=secret_key,
+            non_interactive=non_interactive,
+        )
+        if chosen_platform is None:
+            return None, None, "", []
+        client, resolved_url, agents = self._connect_with_retry(
+            platform=chosen_platform,
+            self_hosted=self_hosted,
+            api_key=api_key,
+            secret_key=secret_key,
+            url=url,
+            non_interactive=non_interactive,
+            interactive=interactive,
+            latest=latest,
+            status_console=status_console,
+        )
+        return chosen_platform, client, resolved_url, agents
+
     def run(
         self,
         *,
@@ -551,6 +588,23 @@ class InteractiveCloudSession:
                 return last_report
             if len(agents) > 1 and typer.confirm("Pick from a different workflow?", default=False):
                 workflow_id = None
+
+    def pick_agent(
+        self,
+        agents: list[RemoteAgent],
+        *,
+        workflow_id: int | None = None,
+        latest: bool = False,
+        quiet: bool = False,
+        allow_quit: bool = True,
+    ) -> RemoteAgent | None:
+        return self._pick_agent(
+            agents,
+            workflow_id=workflow_id,
+            latest=latest,
+            quiet=quiet,
+            allow_quit=allow_quit,
+        )
 
     def _pick_agent(
         self,

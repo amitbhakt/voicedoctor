@@ -7,6 +7,7 @@ from typing import Iterable
 from urllib.parse import urlparse
 
 from voicedoctor.scanner.models import NormalizedProject
+from voicedoctor.trace.models import CallTrace
 
 # Canonical endpoints per (role, provider) when a codebase relies on default URLs.
 _DEFAULT_PROVIDER_ENDPOINTS: dict[tuple[str, str], str] = {
@@ -46,6 +47,22 @@ _DEFAULT_PROVIDER_ENDPOINTS: dict[tuple[str, str], str] = {
     # Transport
     ("transport", "daily"): "https://api.daily.co/v1",
 }
+
+def provider_default_url(role: str, provider: str | None) -> str | None:
+    """Return canonical public endpoint URL for a normalized (role, provider) pair."""
+    if not provider:
+        return None
+    norm = provider.strip().lower().replace("_", "").replace("-", "")
+    if norm in ("unknown", ""):
+        return None
+    direct = _DEFAULT_PROVIDER_ENDPOINTS.get((role, provider.strip().lower()))
+    if direct:
+        return direct
+    for (r, known_prov), url in _DEFAULT_PROVIDER_ENDPOINTS.items():
+        if r == role and (known_prov in norm or norm in known_prov):
+            return url
+    return None
+
 
 _PROVIDER_ROLE_HINTS: dict[str, str] = {
     "deepgram": "stt",
@@ -207,6 +224,37 @@ class EndpointResolver:
                 default_url = _DEFAULT_PROVIDER_ENDPOINTS.get((role, prov))
                 if default_url:
                     _add(parse_endpoint_url(default_url, role=role, provider=prov, source="default"))
+
+        return targets
+
+    def resolve_from_trace(
+        self,
+        trace: CallTrace,
+        *,
+        transport_url: str | None = None,
+        transport_provider: str = "unknown",
+    ) -> list[EndpointTarget]:
+        """Resolve probe targets from services discovered inside a CallTrace."""
+        targets: list[EndpointTarget] = []
+        seen: set[tuple[str, str, int, str]] = set()
+
+        def _add(target: EndpointTarget | None) -> None:
+            if target is None:
+                return
+            key = (target.role, target.host.lower(), target.port, target.scheme)
+            if key not in seen:
+                seen.add(key)
+                targets.append(target)
+
+        if transport_url:
+            _add(parse_endpoint_url(transport_url, role="transport", provider=transport_provider, source="platform"))
+
+        for svc in trace.services.values():
+            role = svc.role if svc.role in ("stt", "llm", "tts", "transport") else "custom"
+            raw = svc.base_url or provider_default_url(role, svc.provider)
+            if raw:
+                src = "platform" if svc.base_url else "default"
+                _add(parse_endpoint_url(raw, role=role, provider=svc.provider or "unknown", source=src))
 
         return targets
 

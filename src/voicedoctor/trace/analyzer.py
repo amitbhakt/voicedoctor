@@ -50,15 +50,18 @@ class TraceAnalyzer:
         payload = json.loads(resolved.read_text(encoding="utf-8"))
         return self.analyze_payload(payload, source_path=str(resolved))
 
-    def analyze_payload(self, payload: Any, source_path: str = "<memory>") -> AnalyzeReport:
+    def ingest_payload(self, payload: Any) -> CallTrace:
+        """Normalize a raw JSON payload into a CallTrace without running rules."""
         ingestor = next((ing for ing in self._ingestors if ing.can_ingest(payload)), None)
         if ingestor is None:
             raise UnsupportedTraceFormatError(
                 "Unrecognized trace JSON format. Supported: Dograh workflow_run / "
                 "realtime_feedback_events JSON or OpenTelemetry OTLP JSON."
             )
+        return ingestor.ingest(payload)
 
-        trace = ingestor.ingest(payload)
+    def analyze_payload(self, payload: Any, source_path: str = "<memory>") -> AnalyzeReport:
+        trace = self.ingest_payload(payload)
         return self.analyze_trace(trace, source_path=source_path)
 
     def analyze_trace(self, trace: CallTrace, source_path: str = "<memory>") -> AnalyzeReport:

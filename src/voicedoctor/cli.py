@@ -22,7 +22,7 @@ from voicedoctor.hud import (
     TraceMarkdownReporter,
     TraceTerminalHudReporter,
 )
-from voicedoctor.probe import NetworkProbeRunner
+from voicedoctor.probe import InteractiveProbeSession, NetworkProbeRunner
 from voicedoctor.remote import CredentialStore, InteractiveCloudSession, RemoteClientError
 from voicedoctor.runtime import RuntimePatcher
 from voicedoctor.scanner import ProjectScanner
@@ -144,15 +144,11 @@ def _run_welcome_wizard(console: Console) -> None:
                 return
 
         elif choice == "5":
-            folder_str = typer.prompt("Project folder to auto-discover endpoints (or blank to probe defaults)", default=".").strip()
-            target = Path(folder_str) if folder_str else Path(".")
             try:
-                with console.status("[cyan]Probing DNS, TCP, TLS & WebSocket handshakes...[/cyan]"):
-                    report = NetworkProbeRunner().probe_sync(target)
-            except FileNotFoundError as exc:
-                console.print(f"[bold red]Not found:[/bold red] {exc}")
+                InteractiveProbeSession(console=console).run(interactive=True)
+            except (RemoteClientError, UnsupportedTraceFormatError) as exc:
+                console.print(f"[bold red]Error:[/bold red] {exc}")
                 continue
-            ProbeTerminalHudReporter(console=console).render(report)
             if not typer.confirm("Do another check?", default=False):
                 return
 
@@ -371,7 +367,35 @@ def run(
 def probe(
     path: Optional[Path] = typer.Argument(
         None,
-        help="Optional project path to auto-discover STT/LLM/TTS/transport endpoints (defaults to '.').",
+        help="Optional project path to auto-discover endpoints. Omit interactively to pick Dograh, LiveKit, Langfuse, or Local.",
+    ),
+    platform: Optional[str] = typer.Option(
+        None,
+        "--platform",
+        "-p",
+        help="Platform to connect & probe: 'dograh', 'livekit', or 'langfuse'.",
+    ),
+    self_hosted: bool = typer.Option(
+        False,
+        "--self-hosted",
+        help="Connect to a self-hosted Dograh or Langfuse server.",
+    ),
+    api_key: Optional[str] = typer.Option(
+        None,
+        "--api-key",
+        "-k",
+        help="Dograh API key, LiveKit Session Token, or Langfuse Public Key.",
+    ),
+    secret_key: Optional[str] = typer.Option(
+        None,
+        "--secret-key",
+        "-s",
+        help="Langfuse Secret Key (or optional LiveKit Project ID).",
+    ),
+    server_url: Optional[str] = typer.Option(
+        None,
+        "--server-url",
+        help="Custom Dograh or Langfuse server URL when using --platform.",
     ),
     stt: list[str] = typer.Option([], "--stt", help="Explicit STT endpoint URL(s) to probe."),
     llm: list[str] = typer.Option([], "--llm", help="Explicit LLM endpoint URL(s) to probe."),
@@ -391,10 +415,29 @@ def probe(
         help="Exit with code 1 if any critical network issues are found.",
     ),
 ) -> None:
-    """Measure real DNS/TCP/TLS/WebSocket latency from this host to STT, LLM & TTS endpoints."""
+    """Measure real DNS/TCP/TLS/WebSocket latency to Dograh, LiveKit, or STT/LLM/TTS endpoints."""
     console = Console()
     status_console = console if format == OutputFormat.TERMINAL else Console(stderr=True)
     has_explicit_urls = bool(stt or llm or tts or url)
+
+    if platform is not None or (path is None and not has_explicit_urls and sys.stdin.isatty()):
+        try:
+            InteractiveProbeSession(console=console).run(
+                platform=platform,
+                self_hosted=self_hosted,
+                api_key=api_key,
+                secret_key=secret_key,
+                url=server_url,
+                samples=samples,
+                timeout=timeout,
+                output_format=format.value,
+                strict=strict,
+                interactive=sys.stdin.isatty() and format == OutputFormat.TERMINAL,
+            )
+        except (RemoteClientError, UnsupportedTraceFormatError) as exc:
+            console.print(f"[bold red]Error:[/bold red] {exc}")
+            raise typer.Exit(code=2) from exc
+        return
 
     if path is None and not has_explicit_urls and Path.cwd().resolve() == Path.home().resolve():
         status_console.print(
