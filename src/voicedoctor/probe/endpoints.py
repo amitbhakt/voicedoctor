@@ -103,7 +103,7 @@ def parse_endpoint_url(
     parsed = urlparse(cleaned)
     scheme = (parsed.scheme or "https").lower()
     host = parsed.hostname
-    if not host:
+    if not host or any(ch in host for ch in ("$", "{", "}", "<", ">", " ")) or host == "0.0.0.0":
         return None
 
     default_port = 443 if scheme in ("https", "wss") else 80

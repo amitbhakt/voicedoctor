@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from voicedoctor.scanner.fs_walk import DEFAULT_SKIP_DIRS, walk_pruned_files
 from voicedoctor.scanner.models import EnvConfig
 from voicedoctor.schema import SourceLocation
 
@@ -51,7 +52,7 @@ _REGION_KEYS = frozenset(
     }
 )
 
-_SKIP_ENV_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__"})
+_SKIP_ENV_DIRS = DEFAULT_SKIP_DIRS
 _URL_LINE_RE = re.compile(r"""^([A-Z0-9_]+)\s*=\s*['"]?(https?://[^\s'"]+|wss?://[^\s'"]+)""")
 _KEY_LINE_RE = re.compile(r"""^([A-Z0-9_]+)\s*=\s*(.+)$""")
 
@@ -61,11 +62,11 @@ class EnvScanner:
 
     def scan(self, root: Path) -> EnvConfig:
         env_cfg = EnvConfig()
-        candidates = sorted(
+        candidates = [
             p
-            for p in root.rglob(".env*")
-            if p.is_file() and not (set(p.parts) & _SKIP_ENV_DIRS)
-        )
+            for p in walk_pruned_files(root, skip_dirs=_SKIP_ENV_DIRS)
+            if p.name.startswith(".env")
+        ]
 
         for env_path in candidates:
             self._scan_single_file(env_path, env_cfg)

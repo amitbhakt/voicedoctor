@@ -146,6 +146,9 @@ class AsyncNetworkProber(BaseEndpointProber):
         if not addrinfos:
             return self._failed(target, "DNS returned no addresses.")
 
+        # Prefer IPv4 first when both IPv4 & IPv6 exist to avoid slow IPv6 blackholes
+        addrinfos = sorted(addrinfos, key=lambda info: 0 if info[0] == socket.AF_INET else 1)
+
         # 2. Cold TCP + optional TLS + HTTP/WebSocket handshake (trying candidate IPs)
         chosen_info = addrinfos[0]
         resolved_ip = str(chosen_info[4][0])

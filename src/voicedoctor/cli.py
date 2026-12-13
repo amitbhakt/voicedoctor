@@ -393,18 +393,31 @@ def probe(
 ) -> None:
     """Measure real DNS/TCP/TLS/WebSocket latency from this host to STT, LLM & TTS endpoints."""
     console = Console()
+    status_console = console if format == OutputFormat.TERMINAL else Console(stderr=True)
     has_explicit_urls = bool(stt or llm or tts or url)
-    scan_target = path if path is not None else (None if has_explicit_urls else Path("."))
+
+    if path is None and not has_explicit_urls and Path.cwd().resolve() == Path.home().resolve():
+        status_console.print(
+            "[dim]Running in home directory (~) — probing common STT/LLM/TTS endpoints "
+            "(pass a project folder to auto-discover your app's exact stack).[/dim]"
+        )
+        scan_target: Path | None = None
+        stt = ["wss://api.deepgram.com/v1/listen"]
+        llm = ["https://api.openai.com/v1/models"]
+        tts = ["wss://api.cartesia.ai/tts/websocket"]
+    else:
+        scan_target = path if path is not None else (None if has_explicit_urls else Path("."))
 
     runner = NetworkProbeRunner()
     try:
-        resolved_path, targets = runner.resolve_targets(
-            scan_target,
-            stt_urls=stt,
-            llm_urls=llm,
-            tts_urls=tts,
-            custom_urls=url,
-        )
+        with status_console.status("[cyan]Discovering Voice AI endpoints...[/cyan]"):
+            resolved_path, targets = runner.resolve_targets(
+                scan_target,
+                stt_urls=stt,
+                llm_urls=llm,
+                tts_urls=tts,
+                custom_urls=url,
+            )
     except FileNotFoundError as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
@@ -416,7 +429,6 @@ def probe(
         )
         raise typer.Exit(code=2)
 
-    status_console = console if format == OutputFormat.TERMINAL else Console(stderr=True)
     with status_console.status(
         f"[cyan]Probing {len(targets)} endpoint(s) ({samples} warm RTT samples each)...[/cyan]"
     ):

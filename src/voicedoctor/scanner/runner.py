@@ -19,28 +19,12 @@ from voicedoctor.scanner.ast_utils import (
 )
 from voicedoctor.scanner.config_scanner import ConfigFileScanner
 from voicedoctor.scanner.env_scanner import EnvScanner
+from voicedoctor.scanner.fs_walk import DEFAULT_SKIP_DIRS, walk_pruned_files
 from voicedoctor.scanner.models import AsyncAntiPattern, NormalizedProject
 from voicedoctor.scanner.rules import HealthGrader, RuleRegistry
 from voicedoctor.schema import ScanReport, Severity
 
-_SKIP_DIRS = frozenset(
-    {
-        ".git",
-        ".hg",
-        ".svn",
-        ".venv",
-        "venv",
-        "env",
-        "node_modules",
-        "__pycache__",
-        ".pytest_cache",
-        ".ruff_cache",
-        "dist",
-        "build",
-        ".tox",
-        "site-packages",
-    }
-)
+_SKIP_DIRS = DEFAULT_SKIP_DIRS
 
 
 class ProjectScanner:
@@ -115,17 +99,12 @@ class ProjectScanner:
         if root.is_file():
             return [root] if root.suffix == ".py" else []
 
-        vendored_pipecat = root / "pipecat"
-        skip_vendored_pipecat = (vendored_pipecat / "src" / "pipecat").is_dir()
-
+        extra_skip = _SKIP_DIRS if include_tests else (_SKIP_DIRS | frozenset({"tests"}))
         files: list[Path] = []
-        for path in sorted(root.rglob("*.py")):
-            parts = set(path.parts)
-            if parts & _SKIP_DIRS:
+        for path in walk_pruned_files(root, skip_dirs=extra_skip):
+            if path.suffix != ".py":
                 continue
-            if skip_vendored_pipecat and path.is_relative_to(vendored_pipecat):
-                continue
-            if not include_tests and ("tests" in parts or path.name.startswith("test_")):
+            if not include_tests and path.name.startswith("test_"):
                 continue
             files.append(path)
         return files

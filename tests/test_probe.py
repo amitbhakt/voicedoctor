@@ -60,6 +60,10 @@ def test_parse_endpoint_url_and_resolver_from_project_and_cli(tmp_path: Path) ->
     llm_hosts = [t.host for t in cli_targets if t.role == "llm"]
     assert llm_hosts == ["127.0.0.1"]
 
+    # Unexpanded env templates and 0.0.0.0 bind addresses are ignored safely
+    assert parse_endpoint_url("https://${PUBLIC_HOST}/ws") is None
+    assert parse_endpoint_url("http://0.0.0.0:8000/v1") is None
+
 
 def test_async_network_prober_loopback_http_ws_and_unreachable() -> None:
     async def _run() -> tuple[EndpointProbeResult, EndpointProbeResult, EndpointProbeResult]:

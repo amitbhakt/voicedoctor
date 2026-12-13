@@ -11,6 +11,7 @@ import yaml
 
 from voicedoctor.scanner.adapters.base import ASTValueCoercer, ProviderClassifier
 from voicedoctor.scanner.env_scanner import _PROVIDER_KEY_PREFIXES, _REGION_KEYS
+from voicedoctor.scanner.fs_walk import DEFAULT_SKIP_DIRS, walk_pruned_files
 from voicedoctor.scanner.models import (
     LLMConfig,
     NormalizedProject,
@@ -27,9 +28,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
     tomllib = None  # type: ignore[assignment]
 
-_SKIP_DIRS = frozenset(
-    {".git", ".hg", ".svn", ".venv", "venv", "node_modules", "__pycache__", "dist", "build"}
-)
+_SKIP_DIRS = DEFAULT_SKIP_DIRS
 _IGNORED_FILENAMES = frozenset(
     {
         "package.json",
@@ -55,16 +54,7 @@ class ConfigFileScanner:
                 self._scan_file(root, project)
             return
 
-        vendored_pipecat = root / "pipecat"
-        skip_vendored_pipecat = (vendored_pipecat / "src" / "pipecat").is_dir()
-
-        for path in sorted(root.rglob("*")):
-            if not path.is_file():
-                continue
-            if set(path.parts) & _SKIP_DIRS:
-                continue
-            if skip_vendored_pipecat and path.is_relative_to(vendored_pipecat):
-                continue
+        for path in walk_pruned_files(root, skip_dirs=_SKIP_DIRS):
             if path.name in _IGNORED_FILENAMES:
                 continue
             if path.suffix.lower() in (".yaml", ".yml", ".json", ".toml"):

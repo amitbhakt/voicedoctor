@@ -19,7 +19,7 @@ _SEVERITY_STYLE = {
 def _fmt_ms(val: float | None) -> str:
     if val is None:
         return "-"
-    return f"{val:.1f} ms" if val < 10.0 else f"{val:.0f} ms"
+    return f"{val:.1f}ms" if val < 10.0 else f"{val:.0f}ms"
 
 
 def _rtt_style(ms: float | None) -> str:
@@ -81,15 +81,15 @@ class ProbeTerminalHudReporter:
 
         if report.endpoints:
             table = Table(title="Endpoint Handshake & Steady-State RTT Breakdown", show_header=True)
-            table.add_column("Role", style="bold", no_wrap=True)
+            table.add_column("Role", style="bold")
             table.add_column("Provider / Host", min_width=18)
-            table.add_column("DNS", justify="right", no_wrap=True)
-            table.add_column("TCP", justify="right", no_wrap=True)
-            table.add_column("TLS", justify="right", no_wrap=True)
-            table.add_column("WS/HTTP", justify="right", no_wrap=True)
-            table.add_column("Cold", justify="right", no_wrap=True)
-            table.add_column("Warm p50 / p95", justify="right", no_wrap=True)
-            table.add_column("Jitter", justify="right", no_wrap=True)
+            table.add_column("DNS", justify="right")
+            table.add_column("TCP", justify="right")
+            table.add_column("TLS", justify="right")
+            table.add_column("WS/HTTP", justify="right")
+            table.add_column("Cold", justify="right")
+            table.add_column("Warm p50/p95", justify="right")
+            table.add_column("Jitter", justify="right")
 
             for ep in report.endpoints:
                 host_line = ep.host if not ep.edge_hint else f"{ep.host} ({ep.edge_hint})"
