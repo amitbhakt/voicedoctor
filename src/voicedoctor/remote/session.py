@@ -122,6 +122,7 @@ class InteractiveCloudSession:
         output_format: str = "terminal",
         strict: bool = False,
         interactive: bool = True,
+        detailed: bool = False,
     ) -> AnalyzeReport | None:
         status_console = self._console if output_format == "terminal" else Console(stderr=True)
         non_interactive = (not interactive) or latest or (workflow_id is not None and run_id is not None)
@@ -165,6 +166,7 @@ class InteractiveCloudSession:
             output_format=output_format,
             strict=strict,
             interactive=interactive,
+            detailed=detailed,
             status_console=status_console,
         )
 
@@ -525,6 +527,7 @@ class InteractiveCloudSession:
         strict: bool,
         interactive: bool,
         status_console: Console,
+        detailed: bool = False,
     ) -> AnalyzeReport | None:
         last_report: AnalyzeReport | None = None
 
@@ -575,7 +578,7 @@ class InteractiveCloudSession:
                     return last_report
                 continue
             last_report = report
-            self._emit_report(report, output_format=output_format)
+            self._emit_report(report, output_format=output_format, detailed=detailed)
 
             if strict and any(f.severity == Severity.CRITICAL for f in report.findings):
                 raise typer.Exit(code=1)
@@ -704,13 +707,19 @@ class InteractiveCloudSession:
                 pass
             self._console.print(f"[yellow]Please enter a number between 1 and {len(runs)}.[/yellow]")
 
-    def _emit_report(self, report: AnalyzeReport, *, output_format: str) -> None:
+    def _emit_report(
+        self,
+        report: AnalyzeReport,
+        *,
+        output_format: str,
+        detailed: bool = False,
+    ) -> None:
         if output_format == "json":
             typer.echo(report.model_dump_json(indent=2))
         elif output_format == "md":
             typer.echo(TraceMarkdownReporter().format(report))
         else:
-            TraceTerminalHudReporter(console=self._console).render(report)
+            TraceTerminalHudReporter(console=self._console, detailed=detailed).render(report)
 
     def _offer_save_report(self, report: AnalyzeReport) -> None:
         save_choice = (

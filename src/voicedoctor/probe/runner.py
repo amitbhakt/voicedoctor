@@ -8,6 +8,7 @@ from typing import Iterable
 
 from voicedoctor import __version__
 from voicedoctor.probe.endpoints import EndpointResolver, EndpointTarget
+from voicedoctor.probe.geo import GeoResolver
 from voicedoctor.probe.prober import AsyncNetworkProber, BaseEndpointProber
 from voicedoctor.probe.rules import ProbeRuleRegistry
 from voicedoctor.scanner.rules.registry import HealthGrader
@@ -26,12 +27,14 @@ class NetworkProbeRunner:
         prober: BaseEndpointProber | None = None,
         registry: ProbeRuleRegistry | None = None,
         grader: HealthGrader | None = None,
+        geo_resolver: GeoResolver | None = None,
     ) -> None:
         self._scanner = scanner or ProjectScanner()
         self._resolver = resolver or EndpointResolver()
         self._prober = prober or AsyncNetworkProber()
         self._registry = registry or ProbeRuleRegistry()
         self._grader = grader or HealthGrader()
+        self._geo_resolver = geo_resolver or GeoResolver()
 
     def resolve_targets(
         self,
@@ -129,9 +132,10 @@ class NetworkProbeRunner:
         target_path: str | None,
         samples: int,
     ) -> ProbeReport:
-        findings = self._registry.evaluate(results)
+        origin, annotated = self._geo_resolver.annotate(results)
+        findings = self._registry.evaluate(annotated, origin=origin)
         score = self._grader.score(findings)
-        cascade_warm, cascade_cold = self._cascade_totals(results)
+        cascade_warm, cascade_cold = self._cascade_totals(annotated)
 
         summary_counts = {
             Severity.CRITICAL.value: sum(1 for f in findings if f.severity == Severity.CRITICAL),
@@ -141,10 +145,13 @@ class NetworkProbeRunner:
         return ProbeReport(
             tool_version=__version__,
             target_path=target_path,
+            origin_label=origin.label if origin else None,
+            origin_country_code=origin.country_code if origin else None,
+            origin_continent_code=origin.continent_code if origin else None,
             samples_per_endpoint=samples,
             cascade_warm_rtt_ms=cascade_warm,
             cascade_cold_setup_ms=cascade_cold,
-            endpoints=results,
+            endpoints=annotated,
             score=score,
             findings=findings,
             summary_counts=summary_counts,

@@ -56,13 +56,14 @@ def _render_analyze_report(
     output_format: OutputFormat,
     console: Console,
     strict: bool,
+    detailed: bool = False,
 ) -> None:
     if output_format == OutputFormat.JSON:
         typer.echo(report.model_dump_json(indent=2))
     elif output_format == OutputFormat.MD:
         typer.echo(TraceMarkdownReporter().format(report))
     else:
-        TraceTerminalHudReporter(console=console).render(report)
+        TraceTerminalHudReporter(console=console, detailed=detailed).render(report)
 
     if strict and any(f.severity == Severity.CRITICAL for f in report.findings):
         raise typer.Exit(code=1)
@@ -73,13 +74,14 @@ def _render_probe_report(
     output_format: OutputFormat,
     console: Console,
     strict: bool,
+    detailed: bool = False,
 ) -> None:
     if output_format == OutputFormat.JSON:
         typer.echo(report.model_dump_json(indent=2))
     elif output_format == OutputFormat.MD:
         typer.echo(ProbeMarkdownReporter().format(report))
     else:
-        ProbeTerminalHudReporter(console=console).render(report)
+        ProbeTerminalHudReporter(console=console, detailed=detailed).render(report)
 
     if strict and any(f.severity == Severity.CRITICAL for f in report.findings):
         raise typer.Exit(code=1)
@@ -223,6 +225,11 @@ def analyze(
         "--strict",
         help="Exit with code 1 if any critical issues are found.",
     ),
+    details: bool = typer.Option(
+        False,
+        "--details",
+        help="Show full raw millisecond waterfall & rule IDs.",
+    ),
 ) -> None:
     """Analyze a call trace file, or omit the file to connect to a cloud platform."""
     console = Console()
@@ -232,6 +239,7 @@ def analyze(
                 output_format=format.value,
                 strict=strict,
                 interactive=sys.stdin.isatty(),
+                detailed=details,
             )
         except (RemoteClientError, UnsupportedTraceFormatError) as exc:
             console.print(f"[bold red]Error:[/bold red] {exc}")
@@ -245,7 +253,7 @@ def analyze(
         console.print(f"[bold red]Error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
 
-    _render_analyze_report(report, format, console, strict)
+    _render_analyze_report(report, format, console, strict, detailed=details)
 
 
 @app.command()
@@ -307,6 +315,11 @@ def cloud(
         "--strict",
         help="Exit with code 1 if any critical issues are found.",
     ),
+    details: bool = typer.Option(
+        False,
+        "--details",
+        help="Show full raw millisecond waterfall & rule IDs.",
+    ),
 ) -> None:
     """One-command interactive analyzer for Dograh Cloud, Langfuse (Pipecat/LiveKit), or self-hosted."""
     console = Console()
@@ -323,6 +336,7 @@ def cloud(
             output_format=format.value,
             strict=strict,
             interactive=(format == OutputFormat.TERMINAL and not latest),
+            detailed=details,
         )
     except (RemoteClientError, UnsupportedTraceFormatError) as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
@@ -414,6 +428,11 @@ def probe(
         "--strict",
         help="Exit with code 1 if any critical network issues are found.",
     ),
+    details: bool = typer.Option(
+        False,
+        "--details",
+        help="Show raw DNS / TCP / TLS / jitter table and rule IDs.",
+    ),
 ) -> None:
     """Measure real DNS/TCP/TLS/WebSocket latency to Dograh, LiveKit, or STT/LLM/TTS endpoints."""
     console = Console()
@@ -433,6 +452,7 @@ def probe(
                 output_format=format.value,
                 strict=strict,
                 interactive=sys.stdin.isatty() and format == OutputFormat.TERMINAL,
+                detailed=details,
             )
         except (RemoteClientError, UnsupportedTraceFormatError) as exc:
             console.print(f"[bold red]Error:[/bold red] {exc}")
@@ -482,7 +502,7 @@ def probe(
             timeout_secs=timeout,
         )
 
-    _render_probe_report(report, format, console, strict)
+    _render_probe_report(report, format, console, strict, detailed=details)
 
 
 @app.command()

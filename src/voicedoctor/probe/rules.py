@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Iterable, Sequence
 
+from voicedoctor.probe.geo import GeoLocation
 from voicedoctor.schema import (
     Category,
     EndpointProbeResult,
@@ -253,9 +254,51 @@ class CascadeNetworkBudgetRule(BaseProbeRule):
         ]
 
 
+class CrossContinentHopRule(BaseProbeRule):
+    rule_id = "PROBE_CROSS_REGION_HOP"
+    default_severity = Severity.WARNING
+
+    def evaluate(
+        self,
+        endpoints: list[EndpointProbeResult],
+        origin: GeoLocation | None = None,
+    ) -> list[Finding]:
+        if origin is None or not origin.continent_code:
+            return []
+        findings: list[Finding] = []
+        for ep in endpoints:
+            if not ep.reachable or not ep.continent_code or ep.warm_p50_ms is None:
+                continue
+            if ep.continent_code != origin.continent_code and ep.warm_p50_ms >= 80.0:
+                sev = Severity.CRITICAL if ep.warm_p50_ms >= 200.0 else Severity.WARNING
+                ep_loc = ep.region_label or ep.country_code or ep.host
+                findings.append(
+                    self.build_finding(
+                        rule_id=self.rule_id,
+                        title=(
+                            f"Cross-continent hop to {ep.provider} ({ep.role.upper()}): "
+                            f"{origin.label} -> {ep_loc} ({ep.warm_p50_ms:.0f} ms)"
+                        ),
+                        severity=sev,
+                        ep=ep,
+                        impact=(
+                            f"Your probe host is in {origin.label}, while {ep.provider} ({ep.host}) "
+                            f"answers in {ep_loc}. That distance adds ~{ep.warm_p50_ms:.0f} ms per network trip."
+                        ),
+                        fix=(
+                            f"Deploy your voice worker in the same cloud region as {ep.provider} ({ep_loc}), "
+                            f"or switch to a provider endpoint in {origin.label}."
+                        ),
+                        estimated_latency_ms=f"+{ep.warm_p50_ms:.0f} ms cross-continent hop",
+                    )
+                )
+        return findings
+
+
 PROBE_RULES: tuple[BaseProbeRule, ...] = (
     UnreachableEndpointRule(),
     HighTcpRttRule(),
+    CrossContinentHopRule(),
     ColdReconnectPenaltyRule(),
     HighNetworkJitterRule(),
     TlsProxyOverheadRule(),
@@ -274,12 +317,20 @@ class ProbeRuleRegistry:
         self._rules = tuple(rules)
         self._disabled = frozenset(disabled_rule_ids)
 
-    def evaluate(self, endpoints: list[EndpointProbeResult]) -> list[Finding]:
+    def evaluate(
+        self,
+        endpoints: list[EndpointProbeResult],
+        *,
+        origin: GeoLocation | None = None,
+    ) -> list[Finding]:
         findings: list[Finding] = []
         for rule in self._rules:
             if rule.rule_id in self._disabled:
                 continue
-            findings.extend(rule.evaluate(endpoints))
+            if isinstance(rule, CrossContinentHopRule):
+                findings.extend(rule.evaluate(endpoints, origin=origin))
+            else:
+                findings.extend(rule.evaluate(endpoints))
         rank = {Severity.CRITICAL: 0, Severity.WARNING: 1, Severity.INFO: 2}
         findings.sort(key=lambda f: (rank[f.severity], f.rule_id))
         return findings

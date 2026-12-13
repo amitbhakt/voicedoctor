@@ -108,6 +108,10 @@ class EndpointProbeResult(BaseModel):
     jitter_ms: float | None = None
     reconnect_tax_ms: float | None = None
     edge_hint: str | None = None
+    region_label: str | None = None
+    cloud_provider: str | None = None
+    country_code: str | None = None
+    continent_code: str | None = None
     status_code: int | None = None
     reachable: bool = True
     error: str | None = None
@@ -118,6 +122,9 @@ class ProbeReport(BaseModel):
 
     tool_version: str
     target_path: str | None = None
+    origin_label: str | None = None
+    origin_country_code: str | None = None
+    origin_continent_code: str | None = None
     samples_per_endpoint: int = 5
     cascade_warm_rtt_ms: float | None = None
     cascade_cold_setup_ms: float | None = None
@@ -186,6 +193,10 @@ class EndpointProbeResult(BaseModel):
     jitter_ms: float | None = None
     reconnect_tax_ms: float | None = None
     edge_hint: str | None = None
+    region_label: str | None = None
+    cloud_provider: str | None = None
+    country_code: str | None = None
+    continent_code: str | None = None
     status_code: int | None = None
     reachable: bool = True
     error: str | None = None
@@ -196,6 +207,9 @@ class ProbeReport(BaseModel):
 
     tool_version: str
     target_path: str | None = None
+    origin_label: str | None = None
+    origin_country_code: str | None = None
+    origin_continent_code: str | None = None
     samples_per_endpoint: int = 5
     cascade_warm_rtt_ms: float | None = None
     cascade_cold_setup_ms: float | None = None

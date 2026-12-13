@@ -61,6 +61,7 @@ class InteractiveProbeSession:
         output_format: str = "terminal",
         strict: bool = False,
         interactive: bool = True,
+        detailed: bool = False,
     ) -> ProbeReport | None:
         status_console = self._console if output_format == "terminal" else Console(stderr=True)
         non_interactive = (not interactive) or (platform is not None and not interactive)
@@ -109,7 +110,7 @@ class InteractiveProbeSession:
                 timeout_secs=timeout,
             )
 
-        self._emit_report(report, output_format=output_format)
+        self._emit_report(report, output_format=output_format, detailed=detailed)
         if strict and any(f.severity == Severity.CRITICAL for f in report.findings):
             raise typer.Exit(code=1)
         return report
@@ -339,10 +340,16 @@ class InteractiveProbeSession:
                 out.append(parsed)
         return out
 
-    def _emit_report(self, report: ProbeReport, *, output_format: str) -> None:
+    def _emit_report(
+        self,
+        report: ProbeReport,
+        *,
+        output_format: str,
+        detailed: bool = False,
+    ) -> None:
         if output_format == "json":
             typer.echo(report.model_dump_json(indent=2))
         elif output_format == "md":
             typer.echo(ProbeMarkdownReporter().format(report))
         else:
-            ProbeTerminalHudReporter(console=self._console).render(report)
+            ProbeTerminalHudReporter(console=self._console, detailed=detailed).render(report)

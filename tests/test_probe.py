@@ -529,3 +529,152 @@ def test_dograh_auto_discovers_user_config_workflow_overrides_and_cost_info() ->
     assert trace.services["stt"].provider == "deepgram"
     assert trace.services["llm"].provider == "anthropic"
     assert trace.services["tts"].provider == "elevenlabs"
+
+
+def test_geo_resolver_cross_continent_rule_and_simple_vs_detailed_huds() -> None:
+    from voicedoctor.hud import TraceTerminalHudReporter
+    from voicedoctor.probe import GeoLocation, GeoResolver, infer_edge_pop_location
+    from voicedoctor.schema import AnalyzeReport, Category, Finding, TurnSummary
+
+    pop = infer_edge_pop_location("cf:DEL", "api.openai.com")
+    assert pop is not None and pop.country_code == "IN" and "Delhi" in pop.label
+
+    def fake_geo_fetch(url: str, body: bytes | None, timeout: float) -> Any:
+        if body is None:
+            return {
+                "status": "success",
+                "city": "Delhi",
+                "country": "India",
+                "countryCode": "IN",
+                "continentCode": "AS",
+                "isp": "Reliance Jio",
+                "org": "",
+            }
+        return [
+            {
+                "query": "104.18.1.2",
+                "status": "success",
+                "city": "Ashburn",
+                "country": "United States",
+                "countryCode": "US",
+                "continentCode": "NA",
+                "isp": "Amazon Technologies",
+                "org": "AWS",
+            }
+        ]
+
+    geo = GeoResolver(enabled=True, fetcher=fake_geo_fetch)
+    endpoints = [
+        EndpointProbeResult(
+            role="stt",
+            provider="deepgram",
+            url="wss://api.deepgram.com",
+            host="api.deepgram.com",
+            port=443,
+            scheme="wss",
+            resolved_ip="104.18.1.2",
+            dns_ms=10.0,
+            tcp_ms=250.0,
+            tls_ms=250.0,
+            handshake_ms=250.0,
+            cold_total_ms=760.0,
+            warm_rtts_ms=[250.0, 260.0],
+            warm_p50_ms=250.0,
+            warm_p95_ms=260.0,
+            jitter_ms=10.0,
+            reconnect_tax_ms=510.0,
+            reachable=True,
+        ),
+        EndpointProbeResult(
+            role="llm",
+            provider="openai",
+            url="https://api.openai.com",
+            host="api.openai.com",
+            port=443,
+            scheme="https",
+            resolved_ip="127.0.0.1",
+            edge_hint="cf:DEL",
+            dns_ms=5.0,
+            tcp_ms=7.0,
+            tls_ms=14.0,
+            handshake_ms=100.0,
+            cold_total_ms=126.0,
+            warm_rtts_ms=[7.0],
+            warm_p50_ms=7.0,
+            warm_p95_ms=7.0,
+            jitter_ms=0.0,
+            reconnect_tax_ms=119.0,
+            reachable=True,
+        ),
+    ]
+    runner = NetworkProbeRunner(geo_resolver=geo)
+    report = runner.build_report(results=endpoints, target_path="probe://test", samples=2)
+    assert report.origin_label == "Delhi, India"
+    assert report.endpoints[0].region_label == "Ashburn, United States (AWS)"
+    assert any(f.rule_id == "PROBE_CROSS_REGION_HOP" for f in report.findings)
+
+    # Default simple HUD vs --details HUD
+    buf_simple = StringIO()
+    ProbeTerminalHudReporter(console=Console(file=buf_simple, force_terminal=False, width=100), detailed=False).render(report)
+    out_simple = buf_simple.getvalue()
+    assert "Where Your Voice Data Travels" in out_simple
+    assert "What To Fix Next" in out_simple
+    assert "Ashburn, United States (AWS)" in out_simple
+
+    buf_detail = StringIO()
+    ProbeTerminalHudReporter(console=Console(file=buf_detail, force_terminal=False, width=120), detailed=True).render(report)
+    assert "Endpoint Handshake & Steady-State RTT Breakdown" in buf_detail.getvalue()
+
+    # Trace HUD simple vs detailed
+    trace_rep = AnalyzeReport(
+        tool_version="0.1.0",
+        target_path="call.json",
+        source_format="dograh_run",
+        call_id="WR-9",
+        duration_secs=52.0,
+        providers_detected=["deepgram", "openai"],
+        p50_turn_latency_ms=990.0,
+        max_turn_latency_ms=2180.0,
+        score=70,
+        turns=[
+            TurnSummary(
+                turn_number=1,
+                user_text_preview="Hello there",
+                user_to_bot_latency_ms=2180.0,
+                stt_ttfb_ms=1400.0,
+                llm_ttfb_ms_list=[605.0],
+                tts_ttfb_ms=120.0,
+            )
+        ],
+        findings=[
+            Finding(
+                rule_id="TRACE_HIGH_TURN_LATENCY",
+                title="Turn 1 response latency spiked to 2.18s",
+                severity=Severity.WARNING,
+                category=Category.INFRA,
+                evidence_grade=EvidenceGrade.MEASURED_LIVE,
+                impact="STT wait delayed response",
+                fix="Enable interim transcripts",
+            ),
+            Finding(
+                rule_id="TRACE_STT_BILLED_OVER_SILENCE",
+                title="STT billed 50.9s of a 52s call",
+                severity=Severity.WARNING,
+                category=Category.STT,
+                evidence_grade=EvidenceGrade.MEASURED_LIVE,
+                impact="Continuous audio billed",
+                fix="Mute STT during bot speech",
+            ),
+        ],
+        summary_counts={"critical": 0, "warning": 2, "info": 0},
+    )
+    t_simple = StringIO()
+    TraceTerminalHudReporter(console=Console(file=t_simple, force_terminal=False, width=100), detailed=False).render(trace_rep)
+    s_txt = t_simple.getvalue()
+    assert "Call Timeline" in s_txt
+    assert "Why Replies Felt Slow" in s_txt
+    assert "Extra Cost Leaks" in s_txt
+
+    t_det = StringIO()
+    TraceTerminalHudReporter(console=Console(file=t_det, force_terminal=False, width=120), detailed=True).render(trace_rep)
+    assert "Turn-by-Turn Waterfall" in t_det.getvalue()
