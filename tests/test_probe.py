@@ -678,3 +678,117 @@ def test_geo_resolver_cross_continent_rule_and_simple_vs_detailed_huds() -> None
     t_det = StringIO()
     TraceTerminalHudReporter(console=Console(file=t_det, force_terminal=False, width=120), detailed=True).render(trace_rep)
     assert "Turn-by-Turn Waterfall" in t_det.getvalue()
+
+
+def test_managed_cloud_topology_and_dograh_health_discovery() -> None:
+    from voicedoctor.probe import GeoResolver
+    from voicedoctor.remote import DograhCloudClient
+
+    def fake_get(url: str, headers: dict[str, str], timeout: float) -> Any:
+        if url.endswith("/health"):
+            return {
+                "status": "ok",
+                "deployment_mode": "saas",
+                "backend_api_endpoint": "https://api.dograh.com",
+            }
+        return []
+
+    client = DograhCloudClient(api_key="dg_k", base_url="https://app.dograh.com", http_get=fake_get)
+    backend_url, is_managed = client.get_server_probe_info()
+    assert backend_url == "https://api.dograh.com"
+    assert is_managed is True
+
+    def fake_geo(url: str, body: bytes | None, timeout: float) -> Any:
+        if body is None:
+            return {
+                "status": "success",
+                "city": "New Delhi",
+                "country": "India",
+                "countryCode": "IN",
+                "continentCode": "AS",
+                "isp": "Jio",
+                "org": "",
+            }
+        return [
+            {
+                "query": "18.221.249.165",
+                "status": "success",
+                "city": "Columbus",
+                "country": "United States",
+                "countryCode": "US",
+                "continentCode": "NA",
+                "isp": "Amazon",
+                "org": "AWS EC2 (us-east-2)",
+            },
+            {
+                "query": "104.18.1.2",
+                "status": "success",
+                "city": "Sacramento",
+                "country": "United States",
+                "countryCode": "US",
+                "continentCode": "NA",
+                "isp": "Deepgram",
+                "org": "",
+            },
+        ]
+
+    eps = [
+        EndpointProbeResult(
+            role="transport",
+            provider="dograh",
+            url="https://api.dograh.com",
+            host="api.dograh.com",
+            port=443,
+            scheme="https",
+            resolved_ip="18.221.249.165",
+            dns_ms=6.0,
+            tcp_ms=260.0,
+            tls_ms=300.0,
+            handshake_ms=200.0,
+            cold_total_ms=766.0,
+            warm_rtts_ms=[260.0],
+            warm_p50_ms=260.0,
+            warm_p95_ms=260.0,
+            jitter_ms=0.0,
+            reconnect_tax_ms=506.0,
+            reachable=True,
+        ),
+        EndpointProbeResult(
+            role="stt",
+            provider="deepgram",
+            url="wss://api.deepgram.com",
+            host="api.deepgram.com",
+            port=443,
+            scheme="wss",
+            resolved_ip="104.18.1.2",
+            dns_ms=10.0,
+            tcp_ms=250.0,
+            tls_ms=250.0,
+            handshake_ms=250.0,
+            cold_total_ms=760.0,
+            warm_rtts_ms=[250.0],
+            warm_p50_ms=250.0,
+            warm_p95_ms=250.0,
+            jitter_ms=0.0,
+            reconnect_tax_ms=510.0,
+            reachable=True,
+        ),
+    ]
+    report = NetworkProbeRunner(geo_resolver=GeoResolver(enabled=True, fetcher=fake_geo)).build_report(
+        results=eps,
+        target_path="https://app.dograh.com",
+        samples=2,
+        topology_mode="managed_cloud",
+    )
+    assert report.topology_mode == "managed_cloud"
+    assert report.server_location == "Columbus, United States (AWS)"
+    # Must NOT emit false laptop->Deepgram RTT/cold/cascade findings in managed_cloud mode
+    assert not any(
+        f.metadata.get("provider") == "deepgram" and f.rule_id in ("PROBE_HIGH_TCP_RTT", "PROBE_COLD_RECONNECT_PENALTY")
+        for f in report.findings
+    )
+    buf = StringIO()
+    ProbeTerminalHudReporter(console=Console(file=buf, force_terminal=False, width=110)).render(report)
+    rendered = buf.getvalue()
+    assert "Leg 1" in rendered and "Leg 2" in rendered
+    assert "Same region as Server" in rendered

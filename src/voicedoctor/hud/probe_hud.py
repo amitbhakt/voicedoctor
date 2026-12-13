@@ -71,6 +71,12 @@ class ProbeTerminalHudReporter:
     def _verdict(report: ProbeReport) -> tuple[str, str]:
         if any(not ep.reachable for ep in report.endpoints):
             return ("CONNECTION ISSUE", "bold red")
+        if report.topology_mode == "managed_cloud":
+            if any("different continents" in f.title for f in report.findings):
+                return ("AI STACK ACROSS CONTINENTS", "bold red")
+            if report.score >= 85:
+                return ("FAST & CLOSE", "bold green")
+            return ("SERVER FAR FROM YOUR LOCATION", "bold yellow")
         if report.score >= 85:
             return ("FAST & CLOSE", "bold green")
         if report.score >= 60:
@@ -84,12 +90,23 @@ class ProbeTerminalHudReporter:
         header = Text()
         header.append("From:    ", style="bold")
         header.append(f"{from_place}\n")
+        if report.topology_mode == "managed_cloud" and report.server_location:
+            header.append("Server:  ", style="bold")
+            header.append(f"{report.server_location}  ")
+            header.append("(managed cloud worker)\n", style="dim")
         header.append("Verdict: ", style="bold")
         header.append(verdict_label, style=verdict_style)
         header.append("  •  Score: ", style="dim")
         header.append(f"{report.score}/100\n", style=self._score_color(report.score))
 
-        if report.cascade_warm_rtt_ms is not None:
+        if report.topology_mode == "managed_cloud" and report.server_location:
+            header.append("Note:    ", style="bold")
+            header.append(
+                f"Your callers in {from_place} hit this server in {report.server_location}; "
+                "AI calls (STT/LLM/TTS) run from inside that cloud.",
+                style="dim",
+            )
+        elif report.cascade_warm_rtt_ms is not None:
             header.append("Transit: ", style="bold")
             header.append(
                 f"~{report.cascade_warm_rtt_ms:.0f} ms network delay per reply",
@@ -119,6 +136,10 @@ class ProbeTerminalHudReporter:
         self._render_recommendations(report)
 
     def _render_simple_hop_map(self, report: ProbeReport) -> None:
+        if report.topology_mode == "managed_cloud":
+            self._render_managed_cloud_map(report)
+            return
+
         self._console.print("\n[bold]Where Your Voice Data Travels[/bold]")
         for ep in report.endpoints:
             role_txt = _ROLE_HUMAN.get(ep.role, ep.role.title())
@@ -147,6 +168,61 @@ class ProbeTerminalHudReporter:
                 line.append("  ⚠ cross-continent", style="yellow")
             elif ep.reconnect_tax_ms and ep.reconnect_tax_ms >= 250.0:
                 line.append(f"  (+{ep.reconnect_tax_ms:.0f}ms 1st-turn setup)", style="yellow")
+            self._console.print(line)
+
+    def _render_managed_cloud_map(self, report: ProbeReport) -> None:
+        server_eps = [ep for ep in report.endpoints if ep.role in ("transport", "custom")]
+        ai_eps = [ep for ep in report.endpoints if ep.role in ("stt", "llm", "tts")]
+
+        self._console.print("\n[bold]Leg 1 • Your Location ──► Managed Voice Server[/bold]")
+        for ep in server_eps:
+            badge_txt, badge_style = _speed_badge(ep)
+            loc_str = _location_text(ep)
+            line = Text("  ● ")
+            line.append(f"{_ROLE_HUMAN.get(ep.role, 'Voice Server'):<18}", style="bold")
+            line.append(f"{ep.provider:<12}", style="cyan")
+            if not ep.reachable:
+                line.append("FAILED   ", style="bold red")
+                line.append(f"{ep.host} ({ep.error or 'unreachable'})", style="red")
+            else:
+                line.append(f"{_fmt_ms(ep.warm_p50_ms):>7}  ", style=badge_style)
+                line.append(f"{badge_txt:<12}", style=badge_style)
+                line.append(f" {loc_str}", style="dim")
+            self._console.print(line)
+
+        if not ai_eps:
+            return
+
+        srv_label = report.server_location or "Managed Server"
+        self._console.print(f"\n[bold]Leg 2 • Managed Server ({srv_label}) ──► AI Providers[/bold]")
+        for ep in ai_eps:
+            role_txt = _ROLE_HUMAN.get(ep.role, ep.role.title())
+            line = Text("  ● ")
+            line.append(f"{role_txt:<18}", style="bold")
+            line.append(f"{ep.provider:<12}", style="cyan")
+            if not ep.reachable:
+                line.append("UNREACHABLE  ", style="bold red")
+                line.append(ep.host, style="red")
+            elif ep.cloud_provider and "Edge" in ep.cloud_provider:
+                line.append("Global Anycast Edge  ", style="green")
+                line.append(f"{ep.host} ({ep.cloud_provider})", style="dim")
+            elif (
+                report.server_continent_code
+                and ep.continent_code
+                and ep.continent_code == report.server_continent_code
+            ):
+                line.append("Same region as Server  ", style="bold green")
+                line.append(f"{ep.region_label or ep.host}", style="dim")
+            elif (
+                report.server_continent_code
+                and ep.continent_code
+                and ep.continent_code != report.server_continent_code
+            ):
+                line.append("Cross-continent from Server  ", style="bold red")
+                line.append(f"{ep.region_label or ep.host}", style="dim")
+            else:
+                line.append("Configured  ", style="dim")
+                line.append(f"{ep.region_label or ep.host}", style="dim")
             self._console.print(line)
 
     def _render_detailed_table(self, endpoints: list[EndpointProbeResult]) -> None:

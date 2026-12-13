@@ -133,6 +133,22 @@ class DograhCloudClient(BaseRemoteClient):
             raise RemoteClientError("Unexpected response from /workflow/{id}/runs/{run_id}.")
         return data
 
+    def get_server_probe_info(self) -> tuple[str, bool]:
+        """Return (real_backend_url, is_managed_saas) via /api/v1/health."""
+        fallback_root = self._api_base[:-7] if self._api_base.endswith("/api/v1") else self._api_base
+        default_managed = "app.dograh.com" in fallback_root or "api.dograh.com" in fallback_root
+        try:
+            health = self._get_json("/health")
+        except RemoteClientError:
+            return fallback_root, default_managed
+
+        if not isinstance(health, dict):
+            return fallback_root, default_managed
+        backend = health.get("backend_api_endpoint") or health.get("tunnel_url") or fallback_root
+        mode = str(health.get("deployment_mode") or "").lower()
+        is_managed = (mode == "saas") if mode else default_managed
+        return str(backend).strip().rstrip("/"), is_managed
+
     def get_probe_service_specs(
         self,
         agents: list[RemoteAgent] | None = None,

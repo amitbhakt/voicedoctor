@@ -122,6 +122,9 @@ class ProbeReport(BaseModel):
 
     tool_version: str
     target_path: str | None = None
+    topology_mode: str = "worker"  # worker | managed_cloud
+    server_location: str | None = None
+    server_continent_code: str | None = None
     origin_label: str | None = None
     origin_country_code: str | None = None
     origin_continent_code: str | None = None
@@ -207,6 +210,9 @@ class ProbeReport(BaseModel):
 
     tool_version: str
     target_path: str | None = None
+    topology_mode: str = "worker"  # worker | managed_cloud
+    server_location: str | None = None
+    server_continent_code: str | None = None
     origin_label: str | None = None
     origin_country_code: str | None = None
     origin_continent_code: str | None = None

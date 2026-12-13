@@ -66,12 +66,18 @@ class NetworkProbeRunner:
         target_path: str | None = None,
         samples: int = 5,
         timeout_secs: float = 5.0,
+        topology_mode: str = "worker",
     ) -> ProbeReport:
         """Probe already-resolved targets synchronously and return a ProbeReport."""
         results = asyncio.run(
             self._prober.probe_all(targets, samples=samples, timeout_secs=timeout_secs)
         )
-        return self.build_report(results=results, target_path=target_path, samples=samples)
+        return self.build_report(
+            results=results,
+            target_path=target_path,
+            samples=samples,
+            topology_mode=topology_mode,
+        )
 
     async def probe(
         self,
@@ -131,11 +137,25 @@ class NetworkProbeRunner:
         results: list[EndpointProbeResult],
         target_path: str | None,
         samples: int,
+        topology_mode: str = "worker",
     ) -> ProbeReport:
         origin, annotated = self._geo_resolver.annotate(results)
-        findings = self._registry.evaluate(annotated, origin=origin)
+        findings = self._registry.evaluate(annotated, origin=origin, topology_mode=topology_mode)
         score = self._grader.score(findings)
-        cascade_warm, cascade_cold = self._cascade_totals(annotated)
+        cascade_warm, cascade_cold = (
+            (None, None) if topology_mode == "managed_cloud" else self._cascade_totals(annotated)
+        )
+        server_ep = next((e for e in annotated if e.role == "transport" and e.reachable), None)
+        server_loc = (
+            (server_ep.region_label if server_ep else None)
+            if topology_mode == "managed_cloud"
+            else (origin.label if origin else None)
+        )
+        server_cont = (
+            (server_ep.continent_code if server_ep else None)
+            if topology_mode == "managed_cloud"
+            else (origin.continent_code if origin else None)
+        )
 
         summary_counts = {
             Severity.CRITICAL.value: sum(1 for f in findings if f.severity == Severity.CRITICAL),
@@ -145,6 +165,9 @@ class NetworkProbeRunner:
         return ProbeReport(
             tool_version=__version__,
             target_path=target_path,
+            topology_mode=topology_mode,
+            server_location=server_loc,
+            server_continent_code=server_cont,
             origin_label=origin.label if origin else None,
             origin_country_code=origin.country_code if origin else None,
             origin_continent_code=origin.continent_code if origin else None,

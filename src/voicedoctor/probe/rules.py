@@ -262,10 +262,73 @@ class CrossContinentHopRule(BaseProbeRule):
         self,
         endpoints: list[EndpointProbeResult],
         origin: GeoLocation | None = None,
+        *,
+        topology_mode: str = "worker",
     ) -> list[Finding]:
+        findings: list[Finding] = []
+        if topology_mode == "managed_cloud":
+            # Leg 1: Caller -> Managed Cloud server (measured directly from this host)
+            server_ep = next((e for e in endpoints if e.role == "transport" and e.reachable), None)
+            if (
+                origin is not None
+                and origin.continent_code
+                and server_ep is not None
+                and server_ep.continent_code
+                and server_ep.warm_p50_ms is not None
+                and server_ep.continent_code != origin.continent_code
+                and server_ep.warm_p50_ms >= 80.0
+            ):
+                srv_loc = server_ep.region_label or server_ep.country_code or server_ep.host
+                findings.append(
+                    self.build_finding(
+                        rule_id=self.rule_id,
+                        title=(
+                            f"Callers in {origin.label} are far from {server_ep.provider} server "
+                            f"({srv_loc}: {server_ep.warm_p50_ms:.0f} ms)"
+                        ),
+                        severity=Severity.WARNING,
+                        ep=server_ep,
+                        impact=(
+                            f"Your local/caller leg in {origin.label} connects across continents to "
+                            f"{server_ep.provider}'s server in {srv_loc} (+{server_ep.warm_p50_ms:.0f} ms RTT)."
+                        ),
+                        fix=(
+                            f"Expect ~{server_ep.warm_p50_ms:.0f} ms transport RTT for callers in {origin.label} "
+                            "(callers in US/same region won't see this delay). For regional callers, pick a closer worker region."
+                        ),
+                        estimated_latency_ms=f"+{server_ep.warm_p50_ms:.0f} ms caller <-> server",
+                    )
+                )
+
+            # Leg 2: Server region vs fixed-origin STT/LLM/TTS providers (ignoring local laptop CDN edge headers)
+            if server_ep is not None and server_ep.continent_code:
+                srv_loc = server_ep.region_label or server_ep.country_code or server_ep.host
+                for ep in endpoints:
+                    if not ep.reachable or ep.role not in ("stt", "llm", "tts"):
+                        continue
+                    if ep.cloud_provider and "Edge" in ep.cloud_provider:
+                        continue
+                    if ep.continent_code and ep.continent_code != server_ep.continent_code:
+                        ep_loc = ep.region_label or ep.country_code or ep.host
+                        findings.append(
+                            self.build_finding(
+                                rule_id=self.rule_id,
+                                title=(
+                                    f"Server ({srv_loc}) & {ep.provider} ({ep_loc}) are on different continents"
+                                ),
+                                severity=Severity.WARNING,
+                                ep=ep,
+                                impact=(
+                                    f"{server_ep.provider}'s server runs in {srv_loc} while {ep.provider} "
+                                    f"resolves in {ep_loc}, risking cross-ocean hops on every turn."
+                                ),
+                                fix=f"Co-locate your {ep.role.upper()} endpoint in {srv_loc}.",
+                            )
+                        )
+            return findings
+
         if origin is None or not origin.continent_code:
             return []
-        findings: list[Finding] = []
         for ep in endpoints:
             if not ep.reachable or not ep.continent_code or ep.warm_p50_ms is None:
                 continue
@@ -282,7 +345,7 @@ class CrossContinentHopRule(BaseProbeRule):
                         severity=sev,
                         ep=ep,
                         impact=(
-                            f"Your probe host is in {origin.label}, while {ep.provider} ({ep.host}) "
+                            f"Your voice worker is in {origin.label}, while {ep.provider} ({ep.host}) "
                             f"answers in {ep_loc}. That distance adds ~{ep.warm_p50_ms:.0f} ms per network trip."
                         ),
                         fix=(
@@ -322,15 +385,29 @@ class ProbeRuleRegistry:
         endpoints: list[EndpointProbeResult],
         *,
         origin: GeoLocation | None = None,
+        topology_mode: str = "worker",
     ) -> list[Finding]:
+        # In managed_cloud mode, only Caller -> Managed Server RTT is valid from the user's laptop;
+        # Laptop -> STT/LLM/TTS timings must not emit false worker latency warnings.
+        direct_endpoints = (
+            [e for e in endpoints if e.role in ("transport", "custom")]
+            if topology_mode == "managed_cloud"
+            else endpoints
+        )
+
         findings: list[Finding] = []
         for rule in self._rules:
             if rule.rule_id in self._disabled:
                 continue
             if isinstance(rule, CrossContinentHopRule):
-                findings.extend(rule.evaluate(endpoints, origin=origin))
-            else:
+                findings.extend(rule.evaluate(endpoints, origin=origin, topology_mode=topology_mode))
+            elif isinstance(rule, UnreachableEndpointRule):
                 findings.extend(rule.evaluate(endpoints))
+            elif isinstance(rule, CascadeNetworkBudgetRule):
+                if topology_mode != "managed_cloud":
+                    findings.extend(rule.evaluate(endpoints))
+            else:
+                findings.extend(rule.evaluate(direct_endpoints))
         rank = {Severity.CRITICAL: 0, Severity.WARNING: 1, Severity.INFO: 2}
         findings.sort(key=lambda f: (rank[f.severity], f.rule_id))
         return findings

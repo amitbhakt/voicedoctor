@@ -76,8 +76,9 @@ class InteractiveProbeSession:
         if mode is None:
             return None
 
+        topology_mode = "worker"
         if mode in ("dograh", "livekit", "langfuse"):
-            source_label, targets = self._resolve_platform_targets(
+            source_label, targets, topology_mode = self._resolve_platform_targets(
                 platform=mode,
                 self_hosted=self_hosted,
                 api_key=api_key,
@@ -108,6 +109,7 @@ class InteractiveProbeSession:
                 target_path=source_label,
                 samples=samples,
                 timeout_secs=timeout,
+                topology_mode=topology_mode,
             )
 
         self._emit_report(report, output_format=output_format, detailed=detailed)
@@ -174,7 +176,7 @@ class InteractiveProbeSession:
         interactive: bool,
         non_interactive: bool,
         status_console: Console,
-    ) -> tuple[str | None, list[EndpointTarget]]:
+    ) -> tuple[str | None, list[EndpointTarget], str]:
         _, client, resolved_url, agents = self._cloud_session.connect(
             platform=platform,
             self_hosted=self_hosted,
@@ -187,10 +189,11 @@ class InteractiveProbeSession:
             output_format="terminal" if status_console is self._console else "json",
         )
         if client is None:
-            return None, []
+            return None, [], "worker"
 
         targets: list[EndpointTarget] = []
         seen: set[tuple[str, str, int, str]] = set()
+        topology_mode = "worker"
 
         def _add_unique(items: Iterable[EndpointTarget]) -> None:
             for t in items:
@@ -201,14 +204,28 @@ class InteractiveProbeSession:
 
         # 1. Server / transport URLs from platform itself
         if platform == "livekit" and isinstance(client, LiveKitCloudClient):
-            for lk_url in client.get_probe_urls():
+            lk_urls = client.get_probe_urls()
+            for lk_url in lk_urls:
+                if ".livekit.cloud" in lk_url.lower():
+                    topology_mode = "managed_cloud"
                 parsed = parse_endpoint_url(lk_url, role="transport", provider="livekit", source="platform")
                 if parsed:
                     _add_unique([parsed])
-        elif resolved_url:
-            parsed = parse_endpoint_url(resolved_url, role="transport", provider=platform, source="platform")
-            if parsed:
-                _add_unique([parsed])
+        else:
+            server_info_getter = getattr(client, "get_server_probe_info", None)
+            if callable(server_info_getter):
+                backend_url, is_managed = server_info_getter()
+                if is_managed:
+                    topology_mode = "managed_cloud"
+                parsed = parse_endpoint_url(backend_url, role="transport", provider=platform, source="platform")
+                if parsed:
+                    _add_unique([parsed])
+            elif resolved_url:
+                if "cloud.langfuse.com" in resolved_url:
+                    topology_mode = "managed_cloud"
+                parsed = parse_endpoint_url(resolved_url, role="transport", provider=platform, source="platform")
+                if parsed:
+                    _add_unique([parsed])
 
         # 2. Discover ALL configured STT/LLM/TTS services once credentials are provided
         agents_to_check: list[RemoteAgent] = []
@@ -281,7 +298,7 @@ class InteractiveProbeSession:
                 _add_unique(custom_targets)
 
         label = resolved_url or f"{platform}://cloud"
-        return label, targets
+        return label, targets, topology_mode
 
     def _resolve_local_targets(self, *, status_console: Console) -> tuple[str | None, list[EndpointTarget]]:
         default_dir = "." if Path.cwd().resolve() != Path.home().resolve() else ""
