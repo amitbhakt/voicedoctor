@@ -63,10 +63,12 @@ class LangfuseIngestor(BaseTraceIngestor):
         for obs in observations:
             name = str(obs.get("name") or "").lower()
             meta = obs.get("metadata") if isinstance(obs.get("metadata"), dict) else {}
-            if name in ("turn", "conversation.turn") or name.startswith("turn."):
-                t_val = meta.get("turn.number") or meta.get("turn")
+            if name in ("turn", "conversation.turn", "user_turn", "agent_turn") or name.startswith("turn."):
+                t_val = meta.get("turn.number") or meta.get("turn") or meta.get("lk.turn_id")
                 if isinstance(t_val, int):
                     turn_num = t_val
+                elif name == "agent_turn" and auto_turn > 0:
+                    turn_num = auto_turn
                 else:
                     auto_turn += 1
                     turn_num = auto_turn
@@ -74,7 +76,7 @@ class LangfuseIngestor(BaseTraceIngestor):
                     obs_id_to_turn[str(obs["id"])] = turn_num
                 t_rec = _turn(turn_num)
                 dur = _iso_diff_ms(obs.get("startTime"), obs.get("endTime"))
-                if dur is not None:
+                if dur is not None and name != "user_turn":
                     t_rec.user_to_bot_latency_ms = dur
 
         for obs in observations:

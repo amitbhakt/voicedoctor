@@ -20,6 +20,7 @@ from voicedoctor.remote import (
     DograhCloudClient,
     InteractiveCloudSession,
     LangfuseCloudClient,
+    LiveKitCloudClient,
     RemoteAgent,
     RemoteClientError,
     RemoteRunSummary,
@@ -253,9 +254,9 @@ def test_interactive_session_recovers_from_zero_call_workflow_and_bad_input(
         payload=_sample_dograh_run(),
     )
 
-    # Flow: platform=1 (Dograh), hosting=1 (Cloud), paste key, bad workflow '99',
-    # empty workflow '1' (recovers without exiting!), valid workflow '2', call '1', save 'md'
-    prompt_answers = iter(["1", "1", "dg_first_key_9999", "99", "1", "2", "1", "md"])
+    # Flow: platform=1 (Dograh Cloud — NO redundant cloud/local prompt!), paste key,
+    # bad workflow '99', empty workflow '1' (recovers without exiting!), valid workflow '2', call '1', save 'md'
+    prompt_answers = iter(["1", "dg_first_key_9999", "99", "1", "2", "1", "md"])
     confirm_answers = iter([True, False])  # Save key? True; Check another? False
     monkeypatch.setattr("typer.prompt", lambda *a, **kw: next(prompt_answers))
     monkeypatch.setattr("typer.confirm", lambda *a, **kw: next(confirm_answers))
@@ -271,6 +272,124 @@ def test_interactive_session_recovers_from_zero_call_workflow_and_bad_input(
     assert report.call_id == "WR-1443"
     assert "No calls found yet for 'Empty WhatsApp'" in out_buf.getvalue()
     assert (tmp_path / "voicedoctor_WR-1443.md").exists()
+
+
+def test_livekit_cloud_client_cli_and_rest_modes(monkeypatch: pytest.MonkeyPatch) -> None:
+    lk_spans = [
+        {
+            "spanId": "sp-user-1",
+            "name": "user_turn",
+            "startTime": "2026-10-19T14:59:00.000+00:00",
+            "endTime": "2026-10-19T14:59:01.000+00:00",
+            "attributes": {"lk.turn_id": 1},
+        },
+        {
+            "spanId": "sp-agent-1",
+            "name": "agent_turn",
+            "startTime": "2026-10-19T14:59:01.000+00:00",
+            "endTime": "2026-10-19T14:59:03.400+00:00",
+            "attributes": {"lk.turn_id": 1},
+        },
+        {
+            "spanId": "sp-llm-1",
+            "parentSpanId": "sp-agent-1",
+            "name": "llm_node",
+            "startTime": "2026-10-19T14:59:01.100+00:00",
+            "endTime": "2026-10-19T14:59:02.600+00:00",
+            "attributes": {"lk.turn_id": 1, "gen_ai.system": "openai", "gen_ai.request.model": "gpt-4o-mini", "lk.ttft_ms": 1200.0},
+        },
+        {
+            "spanId": "sp-tts-1",
+            "parentSpanId": "sp-agent-1",
+            "name": "tts_node",
+            "startTime": "2026-10-19T14:59:02.600+00:00",
+            "endTime": "2026-10-19T14:59:02.900+00:00",
+            "attributes": {"lk.turn_id": 1, "ttfb_ms": 220.0},
+        },
+    ]
+
+    def fake_cli(args: list[str]) -> str:
+        if "list" in args:
+            return json.dumps(
+                {
+                    "sessions": [
+                        {
+                            "sessionId": "RM_123",
+                            "roomName": "support-room-1",
+                            "durationSeconds": 42,
+                            "status": "completed",
+                            "startTime": "2026-10-19T14:59:00+00:00",
+                        }
+                    ]
+                }
+            )
+        if "traces" in args:
+            return json.dumps(lk_spans)
+        raise AssertionError(f"Unexpected CLI args: {args}")
+
+    lk_cli = LiveKitCloudClient(use_cli=True, cli_runner=fake_cli)
+    agents = lk_cli.list_agents()
+    assert agents[0].id == "livekit-cli"
+    runs = lk_cli.list_runs()
+    assert runs[0].id == "RM_123"
+    assert runs[0].name == "support-room-1"
+    payload = lk_cli.fetch_run("livekit-cli", "RM_123")
+    report = TraceAnalyzer().analyze_payload(payload, source_path="livekit")
+    assert report.source_format == "otlp"
+    assert report.mode == "livekit"
+    assert report.turns[0].user_to_bot_latency_ms == 2400.0
+    assert report.turns[0].llm_ttfb_ms_list == [1200.0]
+    assert report.turns[0].tts_ttfb_ms == 220.0
+    assert "TRACE_HIGH_TURN_LATENCY" in {f.rule_id for f in report.findings}
+
+    # REST API mode
+    seen_headers: list[dict[str, str]] = []
+
+    def fake_get(url: str, headers: dict[str, str], timeout: float) -> Any:
+        seen_headers.append(headers)
+        if "page.pageSize=1" in url or "page.pageSize=10" in url:
+            return {"sessions": [{"sessionId": "RM_999", "roomName": "api-room"}]}
+        return {"sessionId": "RM_999", "spans": lk_spans}
+
+    lk_rest = LiveKitCloudClient(project_id="p_abc", session_token="tok_xyz", http_get=fake_get)
+    assert lk_rest.list_runs("p_abc")[0].id == "RM_999"
+    assert seen_headers[0]["Authorization"] == "Bearer tok_xyz"
+
+
+def test_self_hosted_flag_prompts_for_url(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("DOGRAH_API_KEY", raising=False)
+    monkeypatch.delenv("DOGRAH_API_URL", raising=False)
+    captured_urls: list[str] = []
+
+    fake = _FakeRemoteClient(
+        agents=[RemoteAgent(id=51, name="Local Bot", total_runs=1)],
+        runs_by_agent={
+            51: [RemoteRunSummary(id=121, name="WR-1443", agent_id=51, is_completed=True, duration_secs=35)]
+        },
+        payload=_sample_dograh_run(),
+    )
+
+    def _factory(key: str, url: str) -> _FakeRemoteClient:
+        captured_urls.append(url)
+        return fake
+
+    # Self-hosted flow: platform=1 (Dograh), URL='http://localhost:8000', key, call='1', save='no'
+    prompt_answers = iter(["1", "http://localhost:8000", "dg_local_1234", "1", "no"])
+    confirm_answers = iter([False, False])  # Save? False; Another call? False
+    monkeypatch.setattr("typer.prompt", lambda *a, **kw: next(prompt_answers))
+    monkeypatch.setattr("typer.confirm", lambda *a, **kw: next(confirm_answers))
+
+    session = InteractiveCloudSession(
+        console=Console(file=StringIO(), force_terminal=False, width=100),
+        store=CredentialStore(path=tmp_path / "creds.json"),
+        dograh_factory=_factory,
+    )
+    report = session.run(self_hosted=True, interactive=True)
+    assert report is not None
+    assert captured_urls == ["http://localhost:8000"]
 
 
 def test_cli_cloud_latest_and_logout(

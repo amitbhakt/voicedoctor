@@ -71,14 +71,15 @@ def _run_welcome_wizard(console: Console) -> None:
                 "[bold cyan]Voice Doctor — Universal Voice AI Diagnostics[/bold cyan]\n"
                 "Where do you want to diagnose?\n\n"
                 "  [bold]1.[/bold] Local project / codebase   [dim](Pipecat, LiveKit Agents, custom Python/YAML)[/dim]\n"
-                "  [bold]2.[/bold] Cloud / Hosted platform    [dim](Dograh, Langfuse / LiveKit / OTel traces)[/dim]\n"
-                "  [bold]3.[/bold] Saved call trace file      [dim](.json — Dograh, Langfuse, or OpenTelemetry)[/dim]\n"
+                "  [bold]2.[/bold] Cloud / Hosted platform    [dim](Dograh Cloud, LiveKit Cloud, Langfuse Cloud)[/dim]\n"
+                "  [bold]3.[/bold] Self-hosted server         [dim](Custom Dograh or Langfuse URL)[/dim]\n"
+                "  [bold]4.[/bold] Saved call trace file      [dim](.json — Dograh, LiveKit, Langfuse, or OpenTelemetry)[/dim]\n"
                 "  [bold]q.[/bold] Quit",
                 border_style="cyan",
                 expand=False,
             )
         )
-        choice = typer.prompt("Enter 1, 2, 3, or q", default="1").strip().lower()
+        choice = typer.prompt("Enter 1, 2, 3, 4, or q", default="1").strip().lower()
         if choice in ("q", "quit", "exit"):
             return
 
@@ -95,16 +96,19 @@ def _run_welcome_wizard(console: Console) -> None:
             if not typer.confirm("Do another check?", default=False):
                 return
 
-        elif choice == "2":
+        elif choice in ("2", "3"):
             try:
-                InteractiveCloudSession(console=console).run(interactive=True)
+                InteractiveCloudSession(console=console).run(
+                    self_hosted=(choice == "3"),
+                    interactive=True,
+                )
             except (RemoteClientError, UnsupportedTraceFormatError) as exc:
                 console.print(f"[bold red]Error:[/bold red] {exc}")
                 continue
             if not typer.confirm("Return to main menu?", default=False):
                 return
 
-        elif choice == "3":
+        elif choice == "4":
             file_str = typer.prompt("Path to call trace .json file (or q to go back)").strip()
             if file_str.lower() in ("q", "quit"):
                 continue
@@ -118,7 +122,7 @@ def _run_welcome_wizard(console: Console) -> None:
                 return
 
         else:
-            console.print(f"[yellow]Please enter 1, 2, 3, or q (got '{choice}').[/yellow]")
+            console.print(f"[yellow]Please enter 1, 2, 3, 4, or q (got '{choice}').[/yellow]")
 
 
 @app.callback(invoke_without_command=True)
@@ -219,19 +223,24 @@ def cloud(
         None,
         "--platform",
         "-p",
-        help="Cloud platform: 'dograh' or 'langfuse' (omit for interactive menu).",
+        help="Cloud platform: 'dograh', 'livekit', or 'langfuse' (omit for interactive menu).",
+    ),
+    self_hosted: bool = typer.Option(
+        False,
+        "--self-hosted",
+        help="Connect to a self-hosted Dograh or Langfuse server URL.",
     ),
     api_key: Optional[str] = typer.Option(
         None,
         "--api-key",
         "-k",
-        help="API key (or Langfuse Public Key).",
+        help="Dograh API key, LiveKit Project ID, or Langfuse Public Key.",
     ),
     secret_key: Optional[str] = typer.Option(
         None,
         "--secret-key",
         "-s",
-        help="Langfuse Secret Key (when using --platform langfuse).",
+        help="LiveKit Session Token or Langfuse Secret Key.",
     ),
     url: Optional[str] = typer.Option(
         None,
@@ -273,6 +282,7 @@ def cloud(
     try:
         InteractiveCloudSession(console=console).run(
             platform=platform,
+            self_hosted=self_hosted,
             api_key=api_key,
             secret_key=secret_key,
             url=url,

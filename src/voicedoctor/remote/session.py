@@ -1,4 +1,4 @@
-"""Interactive, platform-neutral guided flow for cloud Voice AI diagnostics."""
+"""Interactive, platform-neutral guided flow for cloud & self-hosted Voice AI diagnostics."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from voicedoctor.remote.base import BaseRemoteClient, RemoteAgent, RemoteClientE
 from voicedoctor.remote.config_store import CredentialStore, SavedProfile
 from voicedoctor.remote.dograh import DEFAULT_DOGRAH_URL, DograhCloudClient
 from voicedoctor.remote.langfuse import DEFAULT_LANGFUSE_URL, LangfuseCloudClient
+from voicedoctor.remote.livekit import DEFAULT_LIVEKIT_CLOUD_URL, LiveKitCloudClient
 from voicedoctor.schema import AnalyzeReport, Severity
 from voicedoctor.trace import TraceAnalyzer
 
@@ -32,7 +33,7 @@ def _short_timestamp(iso_str: str | None) -> str:
 
 
 class InteractiveCloudSession:
-    """Platform-neutral interactive session for Dograh, Langfuse (Pipecat/LiveKit/OTel), etc."""
+    """Platform-neutral session for Dograh, LiveKit Cloud, and Langfuse."""
 
     def __init__(
         self,
@@ -41,6 +42,7 @@ class InteractiveCloudSession:
         store: CredentialStore | None = None,
         dograh_factory: Callable[[str, str], BaseRemoteClient] | None = None,
         langfuse_factory: Callable[[str, str, str], BaseRemoteClient] | None = None,
+        livekit_factory: Callable[[str | None, str | None, str, bool], BaseRemoteClient] | None = None,
         analyzer: TraceAnalyzer | None = None,
     ) -> None:
         self._console = console or Console()
@@ -51,12 +53,21 @@ class InteractiveCloudSession:
         self._langfuse_factory = langfuse_factory or (
             lambda pk, sk, url: LangfuseCloudClient(public_key=pk, secret_key=sk, base_url=url)
         )
+        self._livekit_factory = livekit_factory or (
+            lambda pid, tok, url, use_cli: LiveKitCloudClient(
+                project_id=pid,
+                session_token=tok,
+                base_url=url,
+                use_cli=use_cli,
+            )
+        )
         self._analyzer = analyzer or TraceAnalyzer()
 
     def run(
         self,
         *,
         platform: str | None = None,
+        self_hosted: bool = False,
         api_key: str | None = None,
         secret_key: str | None = None,
         url: str | None = None,
@@ -72,6 +83,7 @@ class InteractiveCloudSession:
 
         chosen_platform = self._resolve_platform(
             platform=platform,
+            self_hosted=self_hosted,
             api_key=api_key,
             secret_key=secret_key,
             non_interactive=non_interactive,
@@ -79,8 +91,9 @@ class InteractiveCloudSession:
         if chosen_platform is None:
             return None
 
-        client, resolved_url = self._connect_with_retry(
+        client, resolved_url, agents = self._connect_with_retry(
             platform=chosen_platform,
+            self_hosted=self_hosted,
             api_key=api_key,
             secret_key=secret_key,
             url=url,
@@ -92,11 +105,8 @@ class InteractiveCloudSession:
         if client is None:
             return None
 
-        with status_console.status(f"[cyan]Loading {chosen_platform.title()} agents...[/cyan]"):
-            agents = client.list_agents()
-
         if not agents:
-            status_console.print(f"[yellow]No agents or traces found on {chosen_platform.title()}.[/yellow]")
+            status_console.print(f"[yellow]No agents or calls found on {chosen_platform.title()}.[/yellow]")
             return None
 
         return self._browse_and_analyze_loop(
@@ -117,6 +127,7 @@ class InteractiveCloudSession:
         self,
         *,
         platform: str | None,
+        self_hosted: bool,
         api_key: str | None,
         secret_key: str | None,
         non_interactive: bool,
@@ -129,29 +140,53 @@ class InteractiveCloudSession:
             return "dograh"
 
         while True:
-            self._console.print(
-                Panel(
-                    "[bold]Which cloud platform has your voice call logs?[/bold]\n"
-                    "  [cyan]1.[/cyan] Dograh          [dim](Cloud or self-hosted)[/dim]\n"
-                    "  [cyan]2.[/cyan] Langfuse        [dim](Pipecat, LiveKit Agents, or custom OTel traces)[/dim]\n"
-                    "  [cyan]q.[/cyan] Go back",
-                    border_style="cyan",
-                    expand=False,
+            if self_hosted:
+                self._console.print(
+                    Panel(
+                        "[bold]Which self-hosted platform?[/bold]\n"
+                        "  [cyan]1.[/cyan] Dograh (self-hosted)\n"
+                        "  [cyan]2.[/cyan] Langfuse (self-hosted)\n"
+                        "  [cyan]q.[/cyan] Go back",
+                        border_style="cyan",
+                        expand=False,
+                    )
                 )
-            )
-            choice = typer.prompt("Choose 1, 2, or q", default="1").strip().lower()
-            if choice in ("q", "quit", "exit"):
-                return None
-            if choice == "1":
-                return "dograh"
-            if choice == "2":
-                return "langfuse"
-            self._console.print(f"[yellow]Please enter 1, 2, or q (got '{choice}').[/yellow]")
+                choice = typer.prompt("Choose 1, 2, or q", default="1").strip().lower()
+                if choice in ("q", "quit", "exit"):
+                    return None
+                if choice == "1":
+                    return "dograh"
+                if choice == "2":
+                    return "langfuse"
+                self._console.print(f"[yellow]Please enter 1, 2, or q (got '{choice}').[/yellow]")
+            else:
+                self._console.print(
+                    Panel(
+                        "[bold]Which cloud platform?[/bold]\n"
+                        "  [cyan]1.[/cyan] Dograh Cloud    [dim](https://app.dograh.com)[/dim]\n"
+                        "  [cyan]2.[/cyan] LiveKit Cloud   [dim](sessions & agent traces)[/dim]\n"
+                        "  [cyan]3.[/cyan] Langfuse Cloud  [dim](Pipecat, LiveKit, or custom OTel traces)[/dim]\n"
+                        "  [cyan]q.[/cyan] Go back",
+                        border_style="cyan",
+                        expand=False,
+                    )
+                )
+                choice = typer.prompt("Choose 1, 2, 3, or q", default="1").strip().lower()
+                if choice in ("q", "quit", "exit"):
+                    return None
+                if choice == "1":
+                    return "dograh"
+                if choice == "2":
+                    return "livekit"
+                if choice == "3":
+                    return "langfuse"
+                self._console.print(f"[yellow]Please enter 1, 2, 3, or q (got '{choice}').[/yellow]")
 
     def _connect_with_retry(
         self,
         *,
         platform: str,
+        self_hosted: bool,
         api_key: str | None,
         secret_key: str | None,
         url: str | None,
@@ -159,28 +194,33 @@ class InteractiveCloudSession:
         interactive: bool,
         latest: bool,
         status_console: Console,
-    ) -> tuple[BaseRemoteClient | None, str]:
+    ) -> tuple[BaseRemoteClient | None, str, list[RemoteAgent]]:
         while True:
-            key1, key2, chosen_url, should_offer_save = self._resolve_credentials(
+            creds = self._resolve_credentials(
                 platform=platform,
+                self_hosted=self_hosted,
                 api_key=api_key,
                 secret_key=secret_key,
                 url=url,
                 non_interactive=non_interactive,
             )
-            if not key1:
-                return None, chosen_url
+            if creds is None:
+                return None, "", []
+
+            key1, key2, chosen_url, use_lk_cli, should_offer_save = creds
 
             try:
                 if platform == "langfuse":
                     client: BaseRemoteClient = self._langfuse_factory(key1, key2 or "", chosen_url)
+                elif platform == "livekit":
+                    client = self._livekit_factory(key1, key2, chosen_url, use_lk_cli)
                 else:
                     client = self._dograh_factory(key1, chosen_url)
 
-                with status_console.status(f"[cyan]Verifying {platform.title()} connection...[/cyan]"):
-                    client.list_agents()
+                with status_console.status(f"[cyan]Connecting to {platform.title()}...[/cyan]"):
+                    agents = client.list_agents()
 
-                if should_offer_save and interactive and not latest:
+                if should_offer_save and interactive and not latest and not use_lk_cli:
                     if typer.confirm(
                         "Save these credentials on this computer for next time?",
                         default=True,
@@ -196,13 +236,13 @@ class InteractiveCloudSession:
                         status_console.print(
                             f"[dim]Saved to {self._store.path} (run `voicedoctor logout` to clear).[/dim]"
                         )
-                return client, chosen_url
+                return client, chosen_url, agents
             except RemoteClientError as exc:
                 if non_interactive:
                     raise
                 self._console.print(f"[bold red]Connection failed:[/bold red] {exc}")
-                if not typer.confirm("Try another key?", default=True):
-                    return None, chosen_url
+                if not typer.confirm("Try again?", default=True):
+                    return None, chosen_url, []
                 api_key = None
                 secret_key = None
 
@@ -210,72 +250,82 @@ class InteractiveCloudSession:
         self,
         *,
         platform: str,
+        self_hosted: bool,
         api_key: str | None,
         secret_key: str | None,
         url: str | None,
         non_interactive: bool,
-    ) -> tuple[str, str | None, str, bool]:
+    ) -> tuple[str, str | None, str, bool, bool] | None:
+        """Return (key1, key2, base_url, use_lk_cli, should_offer_save) or None if user backed out."""
+        if platform == "livekit":
+            return self._resolve_livekit_creds(
+                project_id=api_key,
+                session_token=secret_key,
+                url=url,
+                non_interactive=non_interactive,
+            )
+
         if platform == "langfuse":
             env_pk = os.environ.get("LANGFUSE_PUBLIC_KEY")
             env_sk = os.environ.get("LANGFUSE_SECRET_KEY")
             env_url = os.environ.get("LANGFUSE_HOST") or os.environ.get("LANGFUSE_URL")
             if api_key and secret_key:
-                return api_key.strip(), secret_key.strip(), (url or env_url or DEFAULT_LANGFUSE_URL).strip(), False
+                return api_key.strip(), secret_key.strip(), (url or env_url or DEFAULT_LANGFUSE_URL).strip(), False, False
             if env_pk and env_sk:
-                return env_pk.strip(), env_sk.strip(), (url or env_url or DEFAULT_LANGFUSE_URL).strip(), False
+                return env_pk.strip(), env_sk.strip(), (url or env_url or DEFAULT_LANGFUSE_URL).strip(), False, False
 
             saved = self._store.load("langfuse")
-            if saved is not None:
+            if saved is not None and not self_hosted:
                 if non_interactive:
-                    return saved.api_key, saved.secondary_key, url or saved.base_url, False
+                    return saved.api_key, saved.secondary_key, url or saved.base_url, False, False
                 self._console.print(
                     f"[dim]Saved Langfuse: {saved.base_url} (key {saved.masked_key})[/dim]"
                 )
                 if typer.confirm("Use this saved Langfuse account?", default=True):
-                    return saved.api_key, saved.secondary_key, url or saved.base_url, False
+                    return saved.api_key, saved.secondary_key, url or saved.base_url, False, False
 
             if non_interactive:
                 raise RemoteClientError(
                     "No Langfuse keys found. Set LANGFUSE_PUBLIC_KEY & LANGFUSE_SECRET_KEY or run interactively."
                 )
 
-            chosen_url = url or env_url or self._ask_hosting_url(
-                "Langfuse",
-                DEFAULT_LANGFUSE_URL,
-                "http://localhost:3000",
+            chosen_url = url or env_url or (
+                typer.prompt("Enter your Langfuse server URL", default="http://localhost:3000").strip()
+                if self_hosted
+                else DEFAULT_LANGFUSE_URL
             )
             self._console.print(f"[dim]Get your keys from {chosen_url.rstrip('/')}[/dim]")
             pk = typer.prompt("Paste Langfuse Public Key (or q to go back)").strip()
             if pk.lower() in ("q", "quit"):
-                return "", None, chosen_url, False
+                return None
             sk = typer.prompt("Paste Langfuse Secret Key").strip()
-            return pk, sk, chosen_url, True
+            return pk, sk, chosen_url, False, True
 
         # Dograh
         env_key = os.environ.get("DOGRAH_API_KEY")
         env_url = os.environ.get("DOGRAH_API_URL")
         if api_key or env_key:
-            return (api_key or env_key or "").strip(), None, (url or env_url or DEFAULT_DOGRAH_URL).strip(), False
+            return (api_key or env_key or "").strip(), None, (url or env_url or DEFAULT_DOGRAH_URL).strip(), False, False
 
         saved = self._store.load("dograh")
-        if saved is not None:
+        if saved is not None and not self_hosted:
             if non_interactive:
-                return saved.api_key, None, url or saved.base_url, False
+                return saved.api_key, None, url or saved.base_url, False, False
             self._console.print(
                 f"[dim]Saved Dograh account: {saved.base_url} (key {saved.masked_key})[/dim]"
             )
             if typer.confirm("Continue with this saved account?", default=True):
-                return saved.api_key, None, url or saved.base_url, False
+                return saved.api_key, None, url or saved.base_url, False, False
 
         if non_interactive:
             raise RemoteClientError(
-                "No Dograh API key found. Pass --api-key, set DOGRAH_API_KEY, or run `voicedoctor cloud` interactively."
+                "No Dograh API key found. Pass --api-key, set DOGRAH_API_KEY, or run interactively."
             )
 
-        chosen_url = url or env_url or self._ask_hosting_url(
-            "Dograh",
-            DEFAULT_DOGRAH_URL,
-            "http://localhost:8000",
+        chosen_url = url or env_url or (
+            typer.prompt("Enter your Dograh server URL", default="http://localhost:8000").strip()
+            if self_hosted
+            else DEFAULT_DOGRAH_URL
         )
         key_page = (
             "http://localhost:3010/api-keys"
@@ -285,26 +335,71 @@ class InteractiveCloudSession:
         self._console.print(f"[dim]Get your API key from: {key_page}[/dim]")
         entered_key = typer.prompt("Paste your Dograh API key (or q to go back)").strip()
         if entered_key.lower() in ("q", "quit"):
-            return "", None, chosen_url, False
-        return entered_key, None, chosen_url, True
+            return None
+        return entered_key, None, chosen_url, False, True
 
-    def _ask_hosting_url(self, name: str, cloud_url: str, local_default: str) -> str:
-        self._console.print(
-            Panel(
-                f"[bold]Where does your {name} run?[/bold]\n"
-                f"  [cyan]1.[/cyan] {name} Cloud ({cloud_url})\n"
-                f"  [cyan]2.[/cyan] Self-hosted / Local server",
-                border_style="cyan",
-                expand=False,
+    def _resolve_livekit_creds(
+        self,
+        *,
+        project_id: str | None,
+        session_token: str | None,
+        url: str | None,
+        non_interactive: bool,
+    ) -> tuple[str, str | None, str, bool, bool] | None:
+        env_pid = os.environ.get("LIVEKIT_PROJECT_ID")
+        env_tok = os.environ.get("LIVEKIT_SESSION_TOKEN")
+        chosen_url = (url or DEFAULT_LIVEKIT_CLOUD_URL).strip()
+
+        if (project_id and session_token) or (env_pid and env_tok):
+            return (
+                (project_id or env_pid or "").strip(),
+                (session_token or env_tok or "").strip(),
+                chosen_url,
+                False,
+                False,
             )
+
+        lk_installed = LiveKitCloudClient.is_lk_cli_available()
+        if non_interactive:
+            if lk_installed:
+                return "livekit-cli", None, chosen_url, True, False
+            raise RemoteClientError(
+                "LiveKit CLI (`lk`) not found and no LIVEKIT_PROJECT_ID / LIVEKIT_SESSION_TOKEN provided."
+            )
+
+        if lk_installed:
+            self._console.print(
+                Panel(
+                    "[bold]How would you like to connect to LiveKit Cloud?[/bold]\n"
+                    "  [cyan]1.[/cyan] LiveKit CLI (`lk analytics`)  [dim](uses your existing `lk cloud auth` login)[/dim]\n"
+                    "  [cyan]2.[/cyan] Enter Project ID + Session Token manually\n"
+                    "  [cyan]q.[/cyan] Go back",
+                    border_style="cyan",
+                    expand=False,
+                )
+            )
+            mode = typer.prompt("Choose 1, 2, or q", default="1").strip().lower()
+            if mode in ("q", "quit"):
+                return None
+            if mode == "1":
+                return "livekit-cli", None, chosen_url, True, False
+
+        saved = self._store.load("livekit")
+        if saved is not None:
+            self._console.print(
+                f"[dim]Saved LiveKit Project: {saved.api_key}[/dim]"
+            )
+            if typer.confirm("Use this saved LiveKit Project?", default=True):
+                return saved.api_key, saved.secondary_key, saved.base_url, False, False
+
+        self._console.print(
+            "[dim]Tip: Installing `lk` CLI (`brew install livekit-cli && lk cloud auth`) lets you skip tokens.[/dim]"
         )
-        while True:
-            loc = typer.prompt("Choose 1 or 2", default="1").strip()
-            if loc == "1":
-                return cloud_url
-            if loc == "2":
-                return typer.prompt("Enter server URL", default=local_default).strip()
-            self._console.print(f"[yellow]Please enter 1 or 2 (got '{loc}').[/yellow]")
+        pid = typer.prompt("Enter LiveKit Project ID (or q to go back)").strip()
+        if pid.lower() in ("q", "quit"):
+            return None
+        tok = typer.prompt("Paste LiveKit Cloud Session Token").strip()
+        return pid, tok, chosen_url, False, True
 
     def _browse_and_analyze_loop(
         self,
@@ -345,7 +440,7 @@ class InteractiveCloudSession:
                     )
                     if not interactive or latest or workflow_id is not None or len(agents) <= 1:
                         return last_report
-                    self._console.print("[dim]Pick another workflow that has calls, or type q to exit.[/dim]")
+                    self._console.print("[dim]Pick another workflow that has calls, or type q to go back.[/dim]")
                     continue
 
                 selected_run = self._pick_run(runs, latest=latest, allow_back=interactive and not latest)
@@ -373,7 +468,6 @@ class InteractiveCloudSession:
             self._offer_save_report(report)
             if not typer.confirm("Check another call?", default=False):
                 return last_report
-            # Clear pinned workflow_id if looping so user can pick any call/workflow
             if len(agents) > 1 and typer.confirm("Pick from a different workflow?", default=False):
                 workflow_id = None
 
@@ -420,11 +514,7 @@ class InteractiveCloudSession:
 
         default_idx = next((i for i, a in enumerate(agents, start=1) if (a.total_runs or 0) > 0), 1)
         while True:
-            prompt_text = (
-                "Pick workflow # (or q to go back)"
-                if allow_quit
-                else "Pick workflow #"
-            )
+            prompt_text = "Pick workflow # (or q to go back)" if allow_quit else "Pick workflow #"
             choice = typer.prompt(prompt_text, default=str(default_idx)).strip()
             if allow_quit and choice.lower() in ("q", "quit", "back"):
                 return None
