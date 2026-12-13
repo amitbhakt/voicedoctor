@@ -304,6 +304,9 @@ class InteractiveCloudSession:
                 if non_interactive:
                     raise
                 self._console.print(f"[bold red]Connection failed:[/bold red] {exc}")
+                # If a saved credential failed auth/connection, clear it before retrying so the user can paste a fresh key
+                if platform in ("dograh", "langfuse", "livekit") and not use_lk_cli:
+                    self._store.clear(platform=platform)
                 if not typer.confirm("Try again?", default=True):
                     return None, chosen_url, []
                 api_key = None
@@ -338,14 +341,15 @@ class InteractiveCloudSession:
                 return env_pk.strip(), env_sk.strip(), (url or env_url or DEFAULT_LANGFUSE_URL).strip(), False, False
 
             saved = self._store.load("langfuse")
-            if saved is not None and not self_hosted:
-                if non_interactive:
-                    return saved.api_key, saved.secondary_key, url or saved.base_url, False, False
-                self._console.print(
-                    f"[dim]Saved Langfuse: {saved.base_url} (key {saved.masked_key})[/dim]"
-                )
-                if typer.confirm("Use this saved Langfuse account?", default=True):
-                    return saved.api_key, saved.secondary_key, url or saved.base_url, False, False
+            if saved is not None:
+                is_saved_self_hosted = saved.base_url.rstrip("/") != DEFAULT_LANGFUSE_URL
+                if (not self_hosted and not is_saved_self_hosted) or (self_hosted and is_saved_self_hosted):
+                    chosen = url or saved.base_url
+                    if not non_interactive:
+                        self._console.print(
+                            f"[dim]Using saved Langfuse account: {chosen} (key {saved.masked_key}; run `voicedoctor logout` to clear)[/dim]"
+                        )
+                    return saved.api_key, saved.secondary_key, chosen, False, False
 
             if non_interactive:
                 raise RemoteClientError(
@@ -371,14 +375,15 @@ class InteractiveCloudSession:
             return (api_key or env_key or "").strip(), None, (url or env_url or DEFAULT_DOGRAH_URL).strip(), False, False
 
         saved = self._store.load("dograh")
-        if saved is not None and not self_hosted:
-            if non_interactive:
-                return saved.api_key, None, url or saved.base_url, False, False
-            self._console.print(
-                f"[dim]Saved Dograh account: {saved.base_url} (key {saved.masked_key})[/dim]"
-            )
-            if typer.confirm("Continue with this saved account?", default=True):
-                return saved.api_key, None, url or saved.base_url, False, False
+        if saved is not None:
+            is_saved_self_hosted = saved.base_url.rstrip("/") != DEFAULT_DOGRAH_URL
+            if (not self_hosted and not is_saved_self_hosted) or (self_hosted and is_saved_self_hosted):
+                chosen = url or saved.base_url
+                if not non_interactive:
+                    self._console.print(
+                        f"[dim]Using saved Dograh account: {chosen} (key {saved.masked_key}; run `voicedoctor logout` to clear)[/dim]"
+                    )
+                return saved.api_key, None, chosen, False, False
 
         if non_interactive:
             raise RemoteClientError(

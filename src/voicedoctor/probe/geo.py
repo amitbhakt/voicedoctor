@@ -150,7 +150,7 @@ class GeoResolver:
 
     @staticmethod
     def _default_fetch(url: str, body: bytes | None, timeout: float) -> Any:
-        headers = {"Accept": "application/json", "User-Agent": "voicedoctor/1.0.0"}
+        headers = {"Accept": "application/json", "User-Agent": "voicedoctor/1.0.1"}
         if body is not None:
             headers["Content-Type"] = "application/json"
         req = Request(url, data=body, headers=headers, method="POST" if body is not None else "GET")

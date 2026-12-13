@@ -185,7 +185,7 @@ class InteractiveProbeSession:
             url=url,
             non_interactive=non_interactive,
             interactive=interactive,
-            latest=True,
+            latest=False,
             output_format="terminal" if status_console is self._console else "json",
         )
         if client is None:

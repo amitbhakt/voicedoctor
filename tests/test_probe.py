@@ -366,7 +366,7 @@ def test_interactive_probe_session_dograh_and_livekit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1. Interactive Dograh choice: connects, pulls STT/LLM/TTS from latest Dograh run, and probes cascade
+    # 1. Interactive Dograh choice: connects, saves key, pulls STT/LLM/TTS, and second run reuses key with ZERO key prompt
     dograh_payload = {
         "id": 99,
         "mode": "smallwebrtc",
@@ -386,15 +386,16 @@ def test_interactive_probe_session_dograh_and_livekit(
         payload=dograh_payload,
     )
     prober_dograh = _StubProber()
+    store_dograh = CredentialStore(path=tmp_path / "cfg1.json")
     cloud_dograh = InteractiveCloudSession(
         console=Console(file=StringIO(), force_terminal=False),
-        store=CredentialStore(path=tmp_path / "cfg1.json"),
+        store=store_dograh,
         dograh_factory=lambda k, u: fake_dograh,
     )
-    # Prompt order: mode='1' (Dograh), paste api_key='dg_k' ; Confirm: save key=False
+    # First run: mode='1' (Dograh), paste api_key='dg_k' ; Confirm: save key=True
     prompts = iter(["1", "dg_k"])
     monkeypatch.setattr(typer, "prompt", lambda *a, **kw: next(prompts))
-    monkeypatch.setattr(typer, "confirm", lambda *a, **kw: False)
+    monkeypatch.setattr(typer, "confirm", lambda *a, **kw: True)
 
     probe_sess = InteractiveProbeSession(
         console=Console(file=StringIO(), force_terminal=False),
@@ -403,8 +404,28 @@ def test_interactive_probe_session_dograh_and_livekit(
     )
     report = probe_sess.run(samples=2, interactive=True)
     assert report is not None
+    assert store_dograh.load("dograh") is not None
     roles = {t.role for t in prober_dograh.probed_targets}
     assert {"transport", "stt", "llm", "tts"}.issubset(roles)
+
+    # Second run: only chooses mode='1' (Dograh) — NO key prompt and NO confirm prompt!
+    prompts_second = iter(["1"])
+    monkeypatch.setattr(typer, "prompt", lambda *a, **kw: next(prompts_second))
+    monkeypatch.setattr(
+        typer,
+        "confirm",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Should not confirm saved key")),
+    )
+    probe_sess_2 = InteractiveProbeSession(
+        console=Console(file=StringIO(), force_terminal=False),
+        cloud_session=InteractiveCloudSession(
+            console=Console(file=StringIO(), force_terminal=False),
+            store=store_dograh,
+            dograh_factory=lambda k, u: fake_dograh,
+        ),
+        runner=NetworkProbeRunner(prober=_StubProber()),
+    )
+    assert probe_sess_2.run(samples=2, interactive=True) is not None
 
     # 2. Interactive LiveKit choice: pulls project wss:// URL from `lk project list`, supplements stack when traces empty
     def fake_lk_cli(args: list[str]) -> str:
