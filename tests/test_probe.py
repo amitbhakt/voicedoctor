@@ -478,3 +478,54 @@ def test_interactive_probe_session_dograh_and_livekit(
     assert res.exit_code == 0, res.output
     data = json.loads(res.stdout)
     assert any(ep["role"] == "transport" and ep["provider"] == "dograh" for ep in data["endpoints"])
+
+
+def test_dograh_auto_discovers_user_config_workflow_overrides_and_cost_info() -> None:
+    from voicedoctor.remote import DograhCloudClient
+    from voicedoctor.trace.ingestors import DograhRunIngestor
+
+    def fake_get(url: str, headers: dict[str, str], timeout: float) -> Any:
+        if "/user/configurations/user" in url:
+            return {
+                "stt": {"provider": "deepgram", "model": "nova-2"},
+                "llm": {"provider": "openai", "model": "gpt-4o-mini"},
+                "tts": {"provider": "cartesia", "model": "sonic-2"},
+            }
+        if "/workflow/fetch/10641" in url:
+            return {
+                "id": 10641,
+                "workflow_configurations": {
+                    "model_configuration_override": {
+                        "llm": {"provider": "groq", "base_url": "https://api.groq.com/openai/v1"}
+                    }
+                },
+            }
+        return []
+
+    client = DograhCloudClient(api_key="dg_test", http_get=fake_get)
+    specs = client.get_probe_service_specs([RemoteAgent(id=10641, name="Easytraveldeal", total_runs=45)])
+    assert ("stt", "deepgram", None) in specs
+    assert ("llm", "openai", None) in specs
+    assert ("tts", "cartesia", None) in specs
+    assert ("llm", "groq", "https://api.groq.com/openai/v1") in specs
+
+    # Even when model_configuration_snapshot is missing in old runs, cost_info & processor names resolve services
+    trace = DograhRunIngestor().ingest(
+        {
+            "id": 500,
+            "realtime_feedback_events": [
+                {
+                    "type": "rtf-ttfb-metric",
+                    "turn": 1,
+                    "payload": {"kind": "stt", "processor": "DeepgramSTTService", "ttfb_seconds": 0.15},
+                }
+            ],
+            "cost_info": {
+                "llm": {"provider": "anthropic"},
+                "tts": {"provider": "elevenlabs"},
+            },
+        }
+    )
+    assert trace.services["stt"].provider == "deepgram"
+    assert trace.services["llm"].provider == "anthropic"
+    assert trace.services["tts"].provider == "elevenlabs"

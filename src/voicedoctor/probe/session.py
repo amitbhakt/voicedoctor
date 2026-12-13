@@ -10,9 +10,14 @@ from rich.console import Console
 from rich.panel import Panel
 
 from voicedoctor.hud import ProbeMarkdownReporter, ProbeTerminalHudReporter
-from voicedoctor.probe.endpoints import EndpointResolver, EndpointTarget, parse_endpoint_url
+from voicedoctor.probe.endpoints import (
+    EndpointResolver,
+    EndpointTarget,
+    parse_endpoint_url,
+    provider_default_url,
+)
 from voicedoctor.probe.runner import NetworkProbeRunner
-from voicedoctor.remote.base import RemoteClientError
+from voicedoctor.remote.base import RemoteAgent, RemoteClientError
 from voicedoctor.remote.livekit import LiveKitCloudClient
 from voicedoctor.remote.session import InteractiveCloudSession
 from voicedoctor.schema import ProbeReport, Severity
@@ -204,31 +209,47 @@ class InteractiveProbeSession:
             if parsed:
                 _add_unique([parsed])
 
-        # 2. Try inspecting recent run/trace from selected agent to discover STT/LLM/TTS services
+        # 2. Discover ALL configured STT/LLM/TTS services once credentials are provided
+        agents_to_check: list[RemoteAgent] = []
         if agents:
-            picked = self._cloud_session.pick_agent(
-                agents,
-                workflow_id=workflow_id,
-                latest=not interactive,
-                quiet=(status_console is not self._console),
-                allow_quit=False,
-            )
-            if picked is not None:
+            if workflow_id is not None:
+                matched = [a for a in agents if str(a.id) == str(workflow_id)]
+                agents_to_check = matched or agents[:3]
+            else:
+                agents_to_check = agents[:3]
+
+        with status_console.status(
+            f"[cyan]Inspecting {platform.title()} account, workflows & recent calls for all STT/LLM/TTS endpoints...[/cyan]"
+        ):
+            # 2a. Account / workflow configuration (e.g. Dograh /user/configurations/user & /workflow/fetch/{id})
+            spec_getter = getattr(client, "get_probe_service_specs", None)
+            if callable(spec_getter):
                 try:
-                    with status_console.status(f"[cyan]Inspecting recent calls in '{picked.name}' for STT/LLM/TTS...[/cyan]"):
-                        runs = client.list_runs(picked.id, limit=3)
-                        for run_summary in runs:
-                            try:
-                                payload = client.fetch_run(picked.id, run_summary.id)
-                                trace = self._analyzer.ingest_payload(payload)
-                                trace_targets = self._resolver.resolve_from_trace(trace)
-                                if trace_targets:
-                                    _add_unique(trace_targets)
-                                    break
-                            except Exception:
-                                continue
+                    for role, provider, custom_url in spec_getter(agents_to_check):
+                        raw = custom_url or provider_default_url(role, provider)
+                        if raw:
+                            src = "platform" if custom_url else "default"
+                            parsed = parse_endpoint_url(raw, role=role, provider=provider, source=src)
+                            if parsed:
+                                _add_unique([parsed])
                 except RemoteClientError:
                     pass
+
+            # 2b. Recent call traces across active agents/workflows
+            for agent_item in agents_to_check:
+                try:
+                    runs = client.list_runs(agent_item.id, limit=2)
+                except RemoteClientError:
+                    continue
+                for run_summary in runs:
+                    try:
+                        payload = client.fetch_run(agent_item.id, run_summary.id)
+                        trace = self._analyzer.ingest_payload(payload)
+                        trace_targets = self._resolver.resolve_from_trace(trace)
+                        if trace_targets:
+                            _add_unique(trace_targets)
+                    except Exception:
+                        continue
 
         # 3. If platform didn't yield STT/LLM/TTS (e.g., 0 calls or expired Free traces), help user supplement cleanly
         has_pipeline_roles = any(t.role in ("stt", "llm", "tts") for t in targets)

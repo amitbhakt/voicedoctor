@@ -132,3 +132,56 @@ class DograhCloudClient(BaseRemoteClient):
         if not isinstance(data, dict):
             raise RemoteClientError("Unexpected response from /workflow/{id}/runs/{run_id}.")
         return data
+
+    def get_probe_service_specs(
+        self,
+        agents: list[RemoteAgent] | None = None,
+        *,
+        max_workflows: int = 5,
+    ) -> list[tuple[str, str, str | None]]:
+        """Inspect user config + active workflows to discover (role, provider, base_url) tuples."""
+        specs: list[tuple[str, str, str | None]] = []
+        seen: set[tuple[str, str, str | None]] = set()
+
+        def _collect_from_model_cfg(cfg: Any) -> None:
+            if not isinstance(cfg, dict):
+                return
+            services_dict = cfg.get("services") if isinstance(cfg.get("services"), dict) else cfg
+            if not isinstance(services_dict, dict):
+                return
+            for role in ("stt", "llm", "tts"):
+                svc = services_dict.get(role)
+                if not isinstance(svc, dict):
+                    continue
+                prov = svc.get("provider")
+                if not isinstance(prov, str) or not prov.strip():
+                    continue
+                conn = svc.get("connection_settings") if isinstance(svc.get("connection_settings"), dict) else {}
+                base_url = conn.get("base_url") or svc.get("base_url") or svc.get("endpoint")
+                url_str = str(base_url).strip() if isinstance(base_url, str) and base_url.strip() else None
+                item = (role, prov.strip().lower(), url_str)
+                if item not in seen:
+                    seen.add(item)
+                    specs.append(item)
+
+        # 1. Global user/organization model configuration
+        try:
+            user_cfg = self._get_json("/user/configurations/user")
+            _collect_from_model_cfg(user_cfg)
+        except RemoteClientError:
+            pass
+
+        # 2. Active workflow overrides (top workflows sorted by call count)
+        workflow_list = agents or []
+        for agent in workflow_list[:max_workflows]:
+            try:
+                wf = self._get_json(f"/workflow/fetch/{agent.id}")
+            except RemoteClientError:
+                continue
+            if not isinstance(wf, dict):
+                continue
+            wf_cfg = wf.get("workflow_configurations")
+            if isinstance(wf_cfg, dict):
+                _collect_from_model_cfg(wf_cfg.get("model_configuration_override"))
+
+        return specs

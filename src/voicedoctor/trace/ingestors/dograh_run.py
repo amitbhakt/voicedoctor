@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from voicedoctor.scanner.adapters.base import ProviderClassifier
 from voicedoctor.schema import Framework
 from voicedoctor.trace.ingestors.base import BaseTraceIngestor
 from voicedoctor.trace.models import (
@@ -148,6 +149,29 @@ class DograhRunIngestor(BaseTraceIngestor):
                     t_rec.node_transitions.append(f"{prev_n} -> {cur_n}")
 
         ordered_turns = [turns_map[k] for k in sorted(turns_map)]
+
+        # Backfill missing services from cost_info or latency_samples processor names
+        if isinstance(cost_info, dict):
+            for role in ("stt", "llm", "tts"):
+                if role in services:
+                    continue
+                entry = cost_info.get(role)
+                if isinstance(entry, dict) and entry.get("provider"):
+                    services[role] = CallServiceSnapshot(
+                        role=role,
+                        provider=str(entry["provider"]),
+                        model=entry.get("model"),
+                    )
+
+        for sample in latency_samples:
+            if sample.kind in ("stt", "llm", "tts") and sample.kind not in services:
+                inferred = ProviderClassifier.infer(sample.processor, sample.model)
+                if inferred != "unknown":
+                    services[sample.kind] = CallServiceSnapshot(
+                        role=sample.kind,
+                        provider=inferred,
+                        model=sample.model,
+                    )
 
         return CallTrace(
             call_id=str(payload.get("name") or payload.get("id") or "dograh-run"),
