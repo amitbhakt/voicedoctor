@@ -370,6 +370,55 @@ def test_livekit_cloud_client_cli_and_rest_modes(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(RemoteClientError, match="Room Join token"):
         LiveKitCloudClient(session_token=room_jwt)
 
+    # Empty {"items": [], "pageInfo": {}} must return [] instead of failing falsy check
+    empty_cli = LiveKitCloudClient(use_cli=True, cli_runner=lambda a: json.dumps({"items": [], "pageInfo": {}}))
+    assert empty_cli.list_runs() == []
+
+    # Real `lk analytics` items schema with startedAt/endedAt, SESSION_STATUS_CLOSED, and traces {"items": [...]}
+    def real_shape_cli(args: list[str]) -> str:
+        if "list" in args:
+            return json.dumps(
+                {
+                    "items": [
+                        {
+                            "sessionId": "RM_real",
+                            "roomName": "console-54665def",
+                            "startedAt": "2026-10-17T17:37:25.762Z",
+                            "endedAt": "2026-10-17T17:38:20.704Z",
+                            "status": "SESSION_STATUS_CLOSED",
+                        }
+                    ],
+                    "pageInfo": {},
+                }
+            )
+        if "traces" in args and "RM_empty" in args:
+            return json.dumps({"items": [], "dataStatus": {"state": "DATA_STATE_SETTLED"}})
+        if "get" in args:
+            return json.dumps(
+                {
+                    "detail": {
+                        "connectionSeconds": "31",
+                        "participants": [
+                            {
+                                "participantIdentity": "agent-AJ_1",
+                                "region": "India South",
+                                "sessions": [{"connectionTimeMs": 230, "sdkVersion": "PYTHON 1.1.20"}],
+                            }
+                        ],
+                    }
+                }
+            )
+        return json.dumps({"items": lk_spans, "dataStatus": {"state": "DATA_STATE_SETTLED"}})
+
+    real_cli = LiveKitCloudClient(use_cli=True, cli_runner=real_shape_cli)
+    real_runs = real_cli.list_runs()
+    assert len(real_runs) == 1
+    assert real_runs[0].duration_secs == 54.9
+    assert real_runs[0].is_completed is True
+    assert len(real_cli.fetch_run("livekit-cli", "RM_real")["spans"]) == len(lk_spans)
+    with pytest.raises(RemoteClientError, match="India South.*230ms"):
+        real_cli.fetch_run("livekit-cli", "RM_empty")
+
 
 def test_self_hosted_flag_prompts_for_url(
     tmp_path: Path,

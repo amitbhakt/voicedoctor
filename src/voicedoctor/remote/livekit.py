@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from datetime import datetime
 import json
 import shutil
 import subprocess
@@ -35,6 +36,40 @@ def _inspect_livekit_jwt(token: str) -> dict[str, Any] | None:
         return data if isinstance(data, dict) else None
     except Exception:
         return None
+
+
+def _extract_list_field(data: Any, keys: tuple[str, ...]) -> list[Any] | None:
+    """Return the first non-None list value among `keys`, preserving empty lists `[]`."""
+    if isinstance(data, list):
+        return data
+    if not isinstance(data, dict):
+        return None
+    for key in keys:
+        val = data.get(key)
+        if isinstance(val, list):
+            return val
+    return None
+
+
+def _compute_duration_secs(item: dict[str, Any]) -> float | None:
+    dur = item.get("durationSeconds") or item.get("duration_seconds")
+    if isinstance(dur, (int, float)):
+        return float(dur)
+    if isinstance(dur, str):
+        try:
+            return float(dur)
+        except ValueError:
+            pass
+    started = item.get("startedAt") or item.get("startTime") or item.get("createdAt")
+    ended = item.get("endedAt") or item.get("endTime")
+    if isinstance(started, str) and isinstance(ended, str):
+        try:
+            s_dt = datetime.fromisoformat(started.replace("Z", "+00:00"))
+            e_dt = datetime.fromisoformat(ended.replace("Z", "+00:00"))
+            return max(0.0, round((e_dt - s_dt).total_seconds(), 1))
+        except ValueError:
+            pass
+    return None
 
 
 class LiveKitCloudClient(BaseRemoteClient):
@@ -174,7 +209,7 @@ class LiveKitCloudClient(BaseRemoteClient):
     def list_agents(self) -> list[RemoteAgent]:
         if self._use_cli:
             # Verify `lk` works and is authenticated
-            self._cli_runner(["lk", "analytics", "session", "list", "--limit", "1", "--json"])
+            self._cli_runner(["lk", "analytics", "session", "list", "-q", "--limit", "1", "--json"])
             return [RemoteAgent(id="livekit-cli", name="LiveKit Cloud Sessions (via lk CLI)")]
 
         if self._project_id:
@@ -206,7 +241,7 @@ class LiveKitCloudClient(BaseRemoteClient):
     def list_runs(self, agent_id: int | str = "livekit", limit: int = 10) -> list[RemoteRunSummary]:
         if self._use_cli:
             raw = self._cli_runner(
-                ["lk", "analytics", "session", "list", "--limit", str(limit), "--json"]
+                ["lk", "analytics", "session", "list", "-q", "--since", "60d", "--limit", str(limit), "--json"]
             )
             try:
                 data = json.loads(raw)
@@ -220,10 +255,8 @@ class LiveKitCloudClient(BaseRemoteClient):
                 self._timeout,
             )
 
-        items = data.get("sessions") if isinstance(data, dict) else data
-        if isinstance(data, dict) and items is None:
-            items = data.get("items") or data.get("data")
-        if not isinstance(items, list):
+        items = _extract_list_field(data, ("sessions", "items", "data"))
+        if items is None:
             raise RemoteClientError("Unexpected LiveKit sessions response format.")
 
         out: list[RemoteRunSummary] = []
@@ -233,25 +266,32 @@ class LiveKitCloudClient(BaseRemoteClient):
             sid = item.get("sessionId") or item.get("session_id") or item.get("id")
             if not sid:
                 continue
-            room = item.get("roomName") or item.get("room_name") or sid
-            dur = item.get("durationSeconds") or item.get("duration_seconds")
+            room = str(item.get("roomName") or item.get("room_name") or sid)
+            if room.startswith("wa-call-") and len(room) > 42:
+                room = f"{room[:34]}..."
             status = str(item.get("status") or "").lower()
+            is_completed = True
+            if status:
+                is_completed = not any(tok in status for tok in ("active", "failed", "error"))
             out.append(
                 RemoteRunSummary(
                     id=str(sid),
-                    name=str(room),
+                    name=room,
                     agent_id=agent_id,
                     mode="livekit",
-                    is_completed=(status not in ("active", "failed", "error")) if status else True,
-                    duration_secs=float(dur) if isinstance(dur, (int, float)) else None,
-                    created_at=str(item.get("startTime") or item.get("createdAt") or "") or None,
+                    is_completed=is_completed,
+                    duration_secs=_compute_duration_secs(item),
+                    created_at=str(
+                        item.get("startedAt") or item.get("startTime") or item.get("createdAt") or ""
+                    )
+                    or None,
                 )
             )
         return out
 
     def fetch_run(self, agent_id: int | str, run_id: int | str) -> dict[str, Any]:
         if self._use_cli:
-            raw = self._cli_runner(["lk", "analytics", "session", "traces", str(run_id), "--json"])
+            raw = self._cli_runner(["lk", "analytics", "session", "traces", "-q", str(run_id), "--json"])
             try:
                 data = json.loads(raw)
             except json.JSONDecodeError as exc:
@@ -259,12 +299,27 @@ class LiveKitCloudClient(BaseRemoteClient):
                     f"Invalid JSON output from `lk analytics session traces {run_id}`."
                 ) from exc
             if isinstance(data, list):
-                return {"sessionId": str(run_id), "framework": "livekit", "spans": data}
-            if isinstance(data, dict):
-                data.setdefault("sessionId", str(run_id))
-                data.setdefault("framework", "livekit")
-                return data
-            raise RemoteClientError("Unexpected JSON format from `lk analytics session traces`.")
+                spans: list[Any] = data
+                payload: dict[str, Any] = {"sessionId": str(run_id), "framework": "livekit", "spans": spans}
+            elif isinstance(data, dict):
+                spans = _extract_list_field(data, ("spans", "traces", "items", "resourceSpans")) or []
+                payload = dict(data)
+                payload.setdefault("sessionId", str(run_id))
+                payload.setdefault("framework", "livekit")
+                if "spans" not in payload and "resourceSpans" not in payload:
+                    payload["spans"] = spans
+            else:
+                raise RemoteClientError("Unexpected JSON format from `lk analytics session traces`.")
+
+            if not spans:
+                detail_hint = self._describe_session_detail_cli(str(run_id))
+                raise RemoteClientError(
+                    f"LiveKit Cloud has no OTel trace spans stored for session {run_id}{detail_hint}.\n"
+                    "  • Cloud traces require LiveKit Agents OTel observability (or may have expired on your plan).\n"
+                    "  • For full turn-by-turn diagnostics on any plan (Free/Local): run `voicedoctor run my_agent.py` "
+                    "or add `LiveKitDoctor.attach(session)`."
+                )
+            return payload
 
         pid = self._project_id or str(agent_id)
         data = self._http_get(
@@ -277,3 +332,32 @@ class LiveKitCloudClient(BaseRemoteClient):
         data.setdefault("sessionId", str(run_id))
         data.setdefault("framework", "livekit")
         return data
+
+    def _describe_session_detail_cli(self, run_id: str) -> str:
+        try:
+            raw = self._cli_runner(["lk", "analytics", "session", "get", "-q", run_id, "--json"])
+            info = json.loads(raw)
+        except Exception:
+            return ""
+        detail = info.get("detail") if isinstance(info, dict) else None
+        if not isinstance(detail, dict):
+            return ""
+        bits: list[str] = []
+        if detail.get("connectionSeconds"):
+            bits.append(f"{detail['connectionSeconds']}s")
+        for p in detail.get("participants") or []:
+            if not isinstance(p, dict):
+                continue
+            ident = str(p.get("participantIdentity") or "")
+            if ident.startswith("agent-"):
+                if p.get("region"):
+                    bits.append(f"region: {p['region']}")
+                sessions = p.get("sessions") or []
+                if sessions and isinstance(sessions[0], dict):
+                    s0 = sessions[0]
+                    if s0.get("connectionTimeMs") is not None:
+                        bits.append(f"WebRTC connect: {s0['connectionTimeMs']}ms")
+                    if s0.get("sdkVersion"):
+                        bits.append(f"SDK: {s0['sdkVersion']}")
+                break
+        return f" ({', '.join(bits)})" if bits else ""

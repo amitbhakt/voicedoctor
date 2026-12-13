@@ -523,12 +523,20 @@ class InteractiveCloudSession:
                     continue
                 selected_run_id = selected_run.id
 
-            with status_console.status(f"[cyan]Downloading & analyzing call {selected_run_id}...[/cyan]"):
-                payload = client.fetch_run(agent.id, selected_run_id)
-                report = self._analyzer.analyze_payload(
-                    payload,
-                    source_path=f"{resolved_url.rstrip('/')}/{platform}/{agent.id}/runs/{selected_run_id}",
-                )
+            try:
+                with status_console.status(f"[cyan]Downloading & analyzing call {selected_run_id}...[/cyan]"):
+                    payload = client.fetch_run(agent.id, selected_run_id)
+                    report = self._analyzer.analyze_payload(
+                        payload,
+                        source_path=f"{resolved_url.rstrip('/')}/{platform}/{agent.id}/runs/{selected_run_id}",
+                    )
+            except (RemoteClientError, ValueError) as exc:
+                if not interactive or latest or run_id is not None or output_format != "terminal":
+                    raise
+                self._console.print(f"[yellow]{exc}[/yellow]")
+                if not typer.confirm("Pick another call?", default=True):
+                    return last_report
+                continue
             last_report = report
             self._emit_report(report, output_format=output_format)
 
