@@ -15,6 +15,7 @@ from voicedoctor.trace.ingestors import (
     DograhRunIngestor,
     LangfuseIngestor,
     OTLPIngestor,
+    VoiceDoctorLiveIngestor,
 )
 from voicedoctor.trace.models import CallTrace
 from voicedoctor.trace.rules import TraceRuleRegistry
@@ -36,7 +37,7 @@ class TraceAnalyzer:
         self._ingestors = tuple(
             ingestors
             if ingestors is not None
-            else (DograhRunIngestor(), LangfuseIngestor(), OTLPIngestor())
+            else (VoiceDoctorLiveIngestor(), DograhRunIngestor(), LangfuseIngestor(), OTLPIngestor())
         )
         self._registry = registry or TraceRuleRegistry()
         self._grader = grader or HealthGrader()

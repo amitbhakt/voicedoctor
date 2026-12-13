@@ -10,4 +10,14 @@ uvx voicedoctor scan /path/to/your-voice-agent
 
 # Output JSON for CI/scripts
 uvx voicedoctor scan /path/to/your-voice-agent --format json
+
+# Free LiveKit Agents live call diagnostics (zero LiveKit Cloud paid plan or lk CLI required)
+uvx voicedoctor run my_livekit_agent.py console
+
+# Or attach directly in 1 line inside your agent code:
+#   from voicedoctor import LiveKitDoctor
+#   LiveKitDoctor.attach(session)
+
+# Analyze any saved call trace (.vdoc.json, Dograh, Langfuse, or OpenTelemetry JSON)
+uvx voicedoctor analyze .voicedoctor/runs/livekit-*.vdoc.json
 ```

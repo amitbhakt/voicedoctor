@@ -21,6 +21,7 @@ from voicedoctor.hud import (
     TraceTerminalHudReporter,
 )
 from voicedoctor.remote import CredentialStore, InteractiveCloudSession, RemoteClientError
+from voicedoctor.runtime import RuntimePatcher
 from voicedoctor.scanner import ProjectScanner
 from voicedoctor.schema import AnalyzeReport, Severity
 from voicedoctor.trace import TraceAnalyzer, UnsupportedTraceFormatError
@@ -296,6 +297,40 @@ def cloud(
     except (RemoteClientError, UnsupportedTraceFormatError) as exc:
         console.print(f"[bold red]Error:[/bold red] {exc}")
         raise typer.Exit(code=2) from exc
+
+
+@app.command(context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def run(
+    ctx: typer.Context,
+    script: Path = typer.Argument(
+        ...,
+        help="Path to your LiveKit agent script (e.g. agent.py).",
+    ),
+    export_dir: Path = typer.Option(
+        Path(".voicedoctor/runs"),
+        "--export-dir",
+        help="Directory where .vdoc.json call traces are saved.",
+    ),
+    python: Optional[str] = typer.Option(
+        None,
+        "--python",
+        help="Optional Python executable path (auto-detects .venv by default).",
+    ),
+) -> None:
+    """Run a LiveKit agent script with LiveKitDoctor auto-attached (zero code edits)."""
+    console = Console()
+    try:
+        code = RuntimePatcher.run_script(
+            script,
+            list(ctx.args),
+            python_executable=python,
+            export_dir=export_dir,
+        )
+    except FileNotFoundError as exc:
+        console.print(f"[bold red]Error:[/bold red] {exc}")
+        raise typer.Exit(code=2) from exc
+    if code != 0:
+        raise typer.Exit(code=code)
 
 
 @app.command()
