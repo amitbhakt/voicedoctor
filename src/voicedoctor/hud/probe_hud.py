@@ -173,55 +173,58 @@ class ProbeTerminalHudReporter:
     def _render_managed_cloud_map(self, report: ProbeReport) -> None:
         server_eps = [ep for ep in report.endpoints if ep.role in ("transport", "custom")]
         ai_eps = [ep for ep in report.endpoints if ep.role in ("stt", "llm", "tts")]
+        origin_place = report.origin_label or "your location"
 
-        self._console.print("\n[bold]Leg 1 • Your Location ──► Managed Voice Server[/bold]")
         for ep in server_eps:
-            badge_txt, badge_style = _speed_badge(ep)
-            loc_str = _location_text(ep)
-            line = Text("  ● ")
-            line.append(f"{_ROLE_HUMAN.get(ep.role, 'Voice Server'):<18}", style="bold")
-            line.append(f"{ep.provider:<12}", style="cyan")
+            srv_loc = ep.region_label or ep.host
             if not ep.reachable:
-                line.append("FAILED   ", style="bold red")
-                line.append(f"{ep.host} ({ep.error or 'unreachable'})", style="red")
+                self._console.print(
+                    f"\n[bold]Leg 1 • {origin_place} ── [red]UNREACHABLE[/red] ──► {ep.provider} Server ({ep.host})[/bold]"
+                )
             else:
-                line.append(f"{_fmt_ms(ep.warm_p50_ms):>7}  ", style=badge_style)
-                line.append(f"{badge_txt:<12}", style=badge_style)
-                line.append(f" {loc_str}", style="dim")
-            self._console.print(line)
+                rtt = _fmt_ms(ep.warm_p50_ms)
+                badge_style = _speed_badge(ep)[1]
+                tag = " (far)" if (ep.warm_p50_ms or 0.0) >= 120.0 else " (fast)"
+                self._console.print(
+                    f"\n[bold]Leg 1 • Callers ({origin_place}) ── [{badge_style}]{rtt}{tag}[/{badge_style}] ──► "
+                    f"{ep.provider.title()} Server ({srv_loc})[/bold]"
+                )
 
         if not ai_eps:
             return
 
         srv_label = report.server_location or "Managed Server"
-        self._console.print(f"\n[bold]Leg 2 • Managed Server ({srv_label}) ──► AI Providers[/bold]")
+        self._console.print(f"\n[bold]Leg 2 • {srv_label} ──► AI Providers[/bold]")
         for ep in ai_eps:
             role_txt = _ROLE_HUMAN.get(ep.role, ep.role.title())
-            line = Text("  ● ")
-            line.append(f"{role_txt:<18}", style="bold")
-            line.append(f"{ep.provider:<12}", style="cyan")
+            line = Text("  ")
             if not ep.reachable:
-                line.append("UNREACHABLE  ", style="bold red")
-                line.append(ep.host, style="red")
+                line.append("✗ ", style="bold red")
+                line.append(f"{role_txt:<17} {ep.provider:<12} ", style="bold")
+                line.append(f"Unreachable ({ep.host})", style="red")
             elif ep.cloud_provider and "Edge" in ep.cloud_provider:
-                line.append("Global Anycast Edge  ", style="green")
-                line.append(f"{ep.host} ({ep.cloud_provider})", style="dim")
+                line.append("✓ ", style="green")
+                line.append(f"{role_txt:<17} {ep.provider:<12} ", style="bold")
+                line.append(f"Global edge ({ep.cloud_provider})", style="dim")
             elif (
                 report.server_continent_code
                 and ep.continent_code
                 and ep.continent_code == report.server_continent_code
             ):
-                line.append("Same region as Server  ", style="bold green")
-                line.append(f"{ep.region_label or ep.host}", style="dim")
+                line.append("✓ ", style="bold green")
+                line.append(f"{role_txt:<17} {ep.provider:<12} ", style="bold")
+                line.append(f"Same region as Server  ({ep.region_label or ep.host})", style="green")
             elif (
                 report.server_continent_code
                 and ep.continent_code
                 and ep.continent_code != report.server_continent_code
             ):
-                line.append("Cross-continent from Server  ", style="bold red")
-                line.append(f"{ep.region_label or ep.host}", style="dim")
+                line.append("✗ ", style="bold red")
+                line.append(f"{role_txt:<17} {ep.provider:<12} ", style="bold")
+                line.append(f"Cross-continent ({ep.region_label or ep.host})", style="bold red")
             else:
-                line.append("Configured  ", style="dim")
+                line.append("• ", style="dim")
+                line.append(f"{role_txt:<17} {ep.provider:<12} ", style="bold")
                 line.append(f"{ep.region_label or ep.host}", style="dim")
             self._console.print(line)
 
@@ -304,6 +307,10 @@ class ProbeTerminalHudReporter:
                 self._console.print(Panel(body, title=f"Finding #{idx}", border_style="dim"))
             return
 
+        if report.topology_mode == "managed_cloud":
+            self._render_managed_cloud_takeaways(report)
+            return
+
         # Simple mode: deduplicate repetitive findings per host and keep plain-English actions
         selected: list[Finding] = []
         seen_keys: set[str] = set()
@@ -331,7 +338,68 @@ class ProbeTerminalHudReporter:
             self._console.print(f"     [bold green]→ Fix:[/bold green] {f.fix}\n")
 
         self._console.print(
-            "[dim]Note: Speeds are measured from this computer. Pass --details for raw DNS/TCP/TLS timings & rule IDs.[/dim]"
+            "[dim]Tip: Pass --details for raw DNS / TCP / TLS timings & engineering rule IDs.[/dim]"
+        )
+
+    def _render_managed_cloud_takeaways(self, report: ProbeReport) -> None:
+        server_ep = next((e for e in report.endpoints if e.role == "transport" and e.reachable), None)
+        ai_eps = [e for e in report.endpoints if e.role in ("stt", "llm", "tts")]
+        misaligned = [
+            e
+            for e in ai_eps
+            if e.reachable
+            and report.server_continent_code
+            and e.continent_code
+            and e.continent_code != report.server_continent_code
+            and not (e.cloud_provider and "Edge" in e.cloud_provider)
+        ]
+        caller_far = bool(
+            server_ep
+            and report.origin_continent_code
+            and server_ep.continent_code
+            and server_ep.continent_code != report.origin_continent_code
+            and (server_ep.warm_p50_ms or 0.0) >= 80.0
+        )
+
+        srv_loc = report.server_location or "the managed server"
+        origin_loc = report.origin_label or "your location"
+        unreachable = [e for e in report.endpoints if not e.reachable]
+
+        self._console.print("\n[bold]What This Means For You[/bold]")
+        for ep in unreachable:
+            self._console.print(
+                f"  • [bold red]{ep.provider} ({ep.role.upper()}) could not be reached[/bold red] ({ep.host})."
+            )
+
+        if misaligned and caller_far and server_ep is not None:
+            bad = ", ".join(f"{e.provider} ({e.region_label or e.country_code})" for e in misaligned)
+            self._console.print(
+                f"  • [bold]If callers are near {srv_loc}:[/bold] Caller speed is fast, "
+                f"[bold red]EXCEPT {bad} crosses continents every turn[/bold red].\n"
+                f"    [bold green]→ Fix:[/bold green] Swap {misaligned[0].provider} for a model/provider in {srv_loc}."
+            )
+            self._console.print(
+                f"  • [bold]If callers are in {origin_loc} (like you):[/bold] Calls pay BOTH "
+                f"{_fmt_ms(server_ep.warm_p50_ms)} to {srv_loc} AND the cross-continent AI hop.\n"
+                f"    [bold green]→ Fix:[/bold green] Host your voice server closer to {origin_loc} if keeping {misaligned[0].provider}."
+            )
+        elif misaligned:
+            bad = ", ".join(f"{e.provider} ({e.region_label or e.country_code})" for e in misaligned)
+            self._console.print(
+                f"  • [bold red]{bad} is across the ocean from your server in {srv_loc}.[/bold red]\n"
+                f"    [bold green]→ Fix:[/bold green] Move or swap {misaligned[0].role.upper()} into {srv_loc}."
+            )
+        elif caller_far and server_ep is not None:
+            self._console.print(
+                f"  • [bold]Good AI alignment:[/bold] Your STT/LLM/TTS sit cleanly near {srv_loc}.\n"
+                f"  • [bold]Caller distance:[/bold] Callers in {origin_loc} add {_fmt_ms(server_ep.warm_p50_ms)} reaching {srv_loc} "
+                "(callers local to the server won't have this)."
+            )
+        else:
+            self._console.print("  • [bold green]Everything is close and aligned.[/bold green]")
+
+        self._console.print(
+            "\n[dim]Tip: Pass --details for raw DNS / TCP / TLS timings & engineering rule IDs.[/dim]"
         )
 
 

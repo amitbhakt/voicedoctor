@@ -387,27 +387,29 @@ class ProbeRuleRegistry:
         origin: GeoLocation | None = None,
         topology_mode: str = "worker",
     ) -> list[Finding]:
-        # In managed_cloud mode, only Caller -> Managed Server RTT is valid from the user's laptop;
-        # Laptop -> STT/LLM/TTS timings must not emit false worker latency warnings.
-        direct_endpoints = (
-            [e for e in endpoints if e.role in ("transport", "custom")]
-            if topology_mode == "managed_cloud"
-            else endpoints
-        )
+        # In managed_cloud mode, only Caller -> Managed Server RTT is measured from this host;
+        # skip low-level keep-alive/jitter noise on managed SaaS gateways unless it fails or crosses continents.
+        if topology_mode == "managed_cloud":
+            findings: list[Finding] = []
+            for rule in self._rules:
+                if rule.rule_id in self._disabled:
+                    continue
+                if isinstance(rule, CrossContinentHopRule):
+                    findings.extend(rule.evaluate(endpoints, origin=origin, topology_mode="managed_cloud"))
+                elif isinstance(rule, UnreachableEndpointRule):
+                    findings.extend(rule.evaluate(endpoints))
+            rank = {Severity.CRITICAL: 0, Severity.WARNING: 1, Severity.INFO: 2}
+            findings.sort(key=lambda f: (rank[f.severity], f.rule_id))
+            return findings
 
-        findings: list[Finding] = []
+        findings = []
         for rule in self._rules:
             if rule.rule_id in self._disabled:
                 continue
             if isinstance(rule, CrossContinentHopRule):
                 findings.extend(rule.evaluate(endpoints, origin=origin, topology_mode=topology_mode))
-            elif isinstance(rule, UnreachableEndpointRule):
-                findings.extend(rule.evaluate(endpoints))
-            elif isinstance(rule, CascadeNetworkBudgetRule):
-                if topology_mode != "managed_cloud":
-                    findings.extend(rule.evaluate(endpoints))
             else:
-                findings.extend(rule.evaluate(direct_endpoints))
+                findings.extend(rule.evaluate(endpoints))
         rank = {Severity.CRITICAL: 0, Severity.WARNING: 1, Severity.INFO: 2}
         findings.sort(key=lambda f: (rank[f.severity], f.rule_id))
         return findings
